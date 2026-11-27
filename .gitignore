@@ -51,3 +51,7 @@ config/strategies/*.yaml
 
 # vitest 转译缓存（config.cacheDir 指向这里，避免写系统临时目录）
 .vitest-cache/
+
+# 运行时编译缓存与项目本地记忆，都不属于源码
+.tmptest/
+.workbuddy/
