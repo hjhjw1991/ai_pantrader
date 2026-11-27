@@ -14,10 +14,16 @@
  *   - 两者必须**同时**成立：只有昨天大跌+今天确实收复才叫反转；昨天大跌今天继续跌
  *     是延续，昨天没跌今天涨是普涨，都不是这里要的反转。
  *
+ * 时间窗（用户口径）：早盘 09:30–10:40、午后 13:00–13:30 出现的才算**强反转**。
+ * 窗内定 warn（桌面+飞书），窗外同样的形态降为 info（只进铃铛，不弹不推）——
+ * 尾盘才拉起来的"反转"假信号多，不值得打断人；但也不该让这条观察彻底消失。
+ * 判据用**快照时点**而不是扫描时刻：采集每 5 分钟一轮，10:35 出现的强反转
+ * 可能在 10:41 才被看到，按扫描时刻判就会错降级。
+ *
  * 阈值全部是常量、集中在此，实测校准方法见文件内注释；改阈值必须同步改测试。
  */
 import type { Db } from "@/lib/db";
-import { shanghaiTs } from "@/lib/data/clock";
+import { shanghaiTs, toShanghaiWall } from "@/lib/data/clock";
 import { daySeries, type MoodPoint } from "@/lib/sentiment/intraday";
 import { pctChange } from "@/lib/factors/util";
 
@@ -36,8 +42,37 @@ export const RECOVER_BREADTH_DELTA = 0.20;
 /** 收复时跌停家数上限。还有跌停潮就不算反转确认 */
 export const RECOVER_LIMIT_DOWN_MAX = 20;
 
-/** 反转信号在通知表里的去重键前缀：同一天只响一次 */
+/**
+ * 强反转时间窗（上海挂钟，含首不含尾）。
+ * 早盘 09:30–10:40、午后 13:00–13:30 —— 用户明确要求这两个时段出现的才算强信号。
+ * 09:30 前是集合竞价，不算盘中反转；午休与尾盘一律不进强窗。
+ */
+export const STRONG_WINDOW_MORNING: readonly [string, string] = ["09:30:00", "10:40:00"];
+export const STRONG_WINDOW_AFTERNOON: readonly [string, string] = ["13:00:00", "13:30:00"];
+
+/** 反转信号在通知表里的去重键前缀：同一天同一强度只响一次 */
 export const REVERSAL_DEDUPE_PREFIX = "reversal:";
+/** 超时窗的一般反转单独去重，避免它先占住强信号的键 */
+export const REVERSAL_LATE_DEDUPE_PREFIX = "reversal:late:";
+
+export type ReversalStrength = "strong" | "late";
+
+/**
+ * 快照时点落在哪个强反转窗口（纯函数）。
+ *
+ * 用 toShanghaiWall 而不是直接截字符串：库里 / 测试里都可能出现带 Z 或偏移的 ISO 串，
+ * 直接截 11 位会把 UTC 时间当上海时间（差 8 小时，早盘变深夜）。
+ * ts 为 null（今日无快照）一律 late —— 不过 detect 在那种情况下根本不会出信号。
+ */
+export function reversalStrength(ts: string | null): ReversalStrength {
+  if (ts === null) return "late";
+  const wall = toShanghaiWall(ts).slice(11, 19);
+  const [amStart, amEnd] = STRONG_WINDOW_MORNING;
+  const [pmStart, pmEnd] = STRONG_WINDOW_AFTERNOON;
+  return (wall >= amStart && wall < amEnd) || (wall >= pmStart && wall < pmEnd)
+    ? "strong"
+    : "late";
+}
 
 /** 判定所需的输入，纯数据、无 db —— 便于单测 */
 export interface ReversalInput {
@@ -48,11 +83,17 @@ export interface ReversalInput {
   prevClose: Pick<MoodPoint, "breadth" | "avgPct" | "limitDown"> | null;
   /** 今日盘中最新时点；null = 今天还没快照 */
   now: Pick<MoodPoint, "breadth" | "avgPct" | "limitDown"> | null;
+  /** 该快照的时点；firstHeldTs 缺失时的兜底 */
+  nowTs: string | null;
+  /** 今日首次满足形态条件的快照时点；强弱按它判（信号"出现"的时刻） */
+  firstHeldTs: string | null;
 }
 
 export interface ReversalSignal {
   kind: "cross_day_reversal";
-  level: "warn";
+  /** 强窗内 warn（桌面+飞书）；窗外 info（只进铃铛） */
+  level: "warn" | "info";
+  strength: ReversalStrength;
   title: string;
   body: string;
   dedupeKey: string;
@@ -60,45 +101,63 @@ export interface ReversalSignal {
 
 const fmtPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 
+type Point = Pick<MoodPoint, "breadth" | "avgPct" | "limitDown">;
+
+/**
+ * 形态条件判定（不含时间窗）。detect 与"找首次出现时点"共用一份，
+ * 避免两处各写一遍阈值、改一处漏一处。
+ */
+function formHeld(prevIndexPct: number | null, prevClose: Point | null, point: Point | null): boolean {
+  if (prevIndexPct === null || prevClose === null || point === null) return false;
+  return prevIndexPct <= PREV_DROP_PCT
+    && point.breadth >= TODAY_BREADTH_MIN
+    && point.avgPct >= TODAY_AVG_PCT_MIN
+    && point.breadth - prevClose.breadth >= RECOVER_BREADTH_DELTA
+    && point.limitDown <= RECOVER_LIMIT_DOWN_MAX;
+}
+
 /**
  * 跨日反转判定（纯函数）。
  *
- * 只在四个条件**全部**成立时出信号：
+ * 形态条件四个**全部**成立才出信号：
  *   1. 昨日指数跌幅 ≤ PREV_DROP_PCT（-1.5%）—— "昨天确实大跌"
  *   2. 今日盘中上涨占比 ≥ TODAY_BREADTH_MIN（0.50）—— "今天确实转强"
  *   3. 今日盘中平均涨幅 ≥ TODAY_AVG_PCT_MIN（+0.8%）—— 不是虚涨，是真收复
  *   4. 相对昨收宽度回升 ≥ RECOVER_BREADTH_DELTA（0.20pp）且跌停家数 ≤ 上限
  *
+ * 形态成立后再按快照时点分级：落在强窗内是 warn、标题标"强反转"；窗外降为 info、
+ * 标题标"一般反转"，正文说明已过强窗。两者去重键分开 —— 否则下午的一般反转
+ * 先占住键，当天早些时候真正出现的强信号就被挡掉了。
+ *
  * 昨日或今日任何一侧数据缺失一律返回 null —— 宁可漏报，不可拿残缺数据误报
  * （误报的反转会诱导加仓，代价远大于漏一次提示）。
  */
 export function detectCrossDayReversal(input: ReversalInput): ReversalSignal | null {
-  const { day, prevIndexPct, prevClose, now } = input;
-  if (prevIndexPct === null || prevClose === null || now === null) return null;
+  const { day, prevIndexPct, prevClose, now, nowTs, firstHeldTs } = input;
+  if (!formHeld(prevIndexPct, prevClose, now)) return null;
 
-  const dropped = prevIndexPct <= PREV_DROP_PCT;
-  if (!dropped) return null;
-
-  const recovered =
-    now.breadth >= TODAY_BREADTH_MIN &&
-    now.avgPct >= TODAY_AVG_PCT_MIN &&
-    now.breadth - prevClose.breadth >= RECOVER_BREADTH_DELTA;
-  if (!recovered) return null;
-
-  // 还有跌停潮就不是干净的反转：局部崩塌没停，收复可能是权重护盘
-  if (now.limitDown > RECOVER_LIMIT_DOWN_MAX) return null;
-
+  // 优先用首次出现的时点：09:40 出现的强反转持续到 10:45，仍应算强窗信号
+  const strength = reversalStrength(firstHeldTs ?? nowTs);
+  const strong = strength === "strong";
   const breadthDelta = (now.breadth - prevClose.breadth) * 100;
   return {
     kind: "cross_day_reversal",
-    level: "warn",
-    title: `跨日反转：昨跌 ${fmtPct(prevIndexPct)} → 今盘中转强`,
+    level: strong ? "warn" : "info",
+    strength,
+    title: strong
+      ? `强反转：昨跌 ${fmtPct(prevIndexPct)} → 今盘中转强`
+      : `一般反转：昨跌 ${fmtPct(prevIndexPct)} → 今盘中转强（已过强窗）`,
     body:
       `昨日指数 ${fmtPct(prevIndexPct)}；今日盘中上涨占比 ${(now.breadth * 100).toFixed(0)}%` +
       `（较昨收 +${breadthDelta.toFixed(0)}pp）、平均涨幅 ${fmtPct(now.avgPct)}、` +
       `跌停 ${now.limitDown} 家。大跌效应在收缩，盘中已现普涨。` +
+      (strong
+        ? `强窗内（09:30–10:40 / 13:00–13:30）出现，值得马上重新评估。`
+        : `已过强窗（09:30–10:40 / 13:00–13:30），尾盘拉抬假信号多，仅作观察、不打断操作。`) +
       `注：档位仍是昨收口径（日线 22:00 才更新），此为盘中快照信号，开新仓仍按既定纪律。`,
-    dedupeKey: `${REVERSAL_DEDUPE_PREFIX}${day}`,
+    dedupeKey: strong
+      ? `${REVERSAL_DEDUPE_PREFIX}${day}`
+      : `${REVERSAL_LATE_DEDUPE_PREFIX}${day}`,
   };
 }
 
@@ -108,15 +167,11 @@ export function detectCrossDayReversal(input: ReversalInput): ReversalSignal | n
  * 昨日指数：kline_daily 相邻两根日线（指数不除权，c 直接可比）。
  * 昨收/今日：复用 daySeries 的聚合（口径与 intradayMood 一致，宽度/涨跌停可互相校验）。
  * asOf 截断沿用 intradayMood：盘中不会拿到还没到点的未来快照。
+ * 强弱取"首次满足形态条件的快照时点"：采集每 5 分钟一轮、进程还可能重启，
+ * 若拿最新快照判，09:40 出现的强反转拖到 10:45 就被误降级成一般反转。
  */
 export function readReversalContext(db: Db, asOf = shanghaiTs()): ReversalInput {
   const day = asOf.slice(0, 10);
-  const mood = daySeries(db, day);
-  const asOfMs = Date.parse(`${asOf.slice(0, 10)}T${asOf.slice(11)}Z`);
-  const visible = Number.isFinite(asOfMs)
-    ? mood.filter(p => { const m = Date.parse(`${p.ts.slice(0, 10)}T${p.ts.slice(11)}Z`); return Number.isFinite(m) && m <= asOfMs; })
-    : mood;
-  const now = visible.length > 0 ? visible[visible.length - 1] : null;
 
   // 昨日指数：取 asOf 之前最近一根日线及其前一根
   const idxRows = db.prepare(
@@ -133,16 +188,31 @@ export function readReversalContext(db: Db, asOf = shanghaiTs()): ReversalInput 
   // 昨日收盘快照：取昨日序列最后一个时点（与今日同一聚合口径）
   const prevDay = idxRows.length > 0 ? idxRows[0].date : null;
   const prevSeries = prevDay !== null ? daySeries(db, prevDay) : [];
-  const prevClose = prevSeries.length > 0 ? prevSeries[prevSeries.length - 1] : null;
+  const prevClosePoint: Point | null = prevSeries.length > 0 ? prevSeries[prevSeries.length - 1] : null;
+
+  const mood = daySeries(db, day);
+  const asOfMs = Date.parse(`${asOf.slice(0, 10)}T${asOf.slice(11)}Z`);
+  const visible = Number.isFinite(asOfMs)
+    ? mood.filter(p => { const m = Date.parse(`${p.ts.slice(0, 10)}T${p.ts.slice(11)}Z`); return Number.isFinite(m) && m <= asOfMs; })
+    : mood;
+  const now = visible.length > 0 ? visible[visible.length - 1] : null;
+
+  // 首个满足形态条件的快照时点 —— 强/一般的判定依据
+  let firstHeldTs: string | null = null;
+  for (const p of visible) {
+    if (formHeld(prevIndexPct, prevClosePoint, p)) { firstHeldTs = p.ts; break; }
+  }
 
   return {
     day,
     prevIndexPct,
-    prevClose: prevClose === null ? null : {
-      breadth: prevClose.breadth, avgPct: prevClose.avgPct, limitDown: prevClose.limitDown,
+    prevClose: prevClosePoint === null ? null : {
+      breadth: prevClosePoint.breadth, avgPct: prevClosePoint.avgPct, limitDown: prevClosePoint.limitDown,
     },
     now: now === null ? null : {
       breadth: now.breadth, avgPct: now.avgPct, limitDown: now.limitDown,
     },
+    nowTs: now?.ts ?? null,
+    firstHeldTs,
   };
 }
