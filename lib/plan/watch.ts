@@ -4,6 +4,7 @@ import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
 import { todaySignalCard } from "@/lib/ui/adapters/engines";
 import { positionsView } from "@/lib/ui/views";
 import { intradayMood } from "@/lib/sentiment/intraday";
+import { detectCrossDayReversal, readReversalContext } from "@/lib/sentiment/reversal";
 import { diffAndNotify, pushNotification } from "@/lib/ui/notify";
 import { syncIntradayWatch, type IntradayWatchSync } from "@/lib/data/intraday-watch";
 
@@ -42,11 +43,32 @@ export async function runSignalWatch(
   }
 
   const moodNotified = moodNotify(db);
+  const reversalNotified = reversalNotify(db);
   return {
-    notified: notified + moodNotified,
+    notified: notified + moodNotified + reversalNotified,
     ...(reason !== undefined ? { reason } : {}),
     ...(watch !== undefined ? { watch } : {}),
   };
+}
+
+/**
+ * 跨日反转：昨天大跌、今天盘中强力收复（宽度/平均涨幅）。
+ *
+ * 这是 warn 级 —— 和"转强"info 不同，它要求人做动作（重新评估仓位、别在恐慌里
+ * 割在地板上），所以必须响：写 notification 表 → 飞书 + 桌面通知。
+ * 去重键 `reversal:日` 保证同一天最多响一次。失败不上抛，与情绪通知同待遇。
+ */
+function reversalNotify(db: Db): number {
+  try {
+    const signal = detectCrossDayReversal(readReversalContext(db));
+    if (signal === null) return 0;
+    return pushNotification(db, {
+      kind: signal.kind, severity: signal.level,
+      title: signal.title, body: signal.body, dedupeKey: signal.dedupeKey,
+    }) ? 1 : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** 日线口径的信号卡：档位、候选、硬线告警的变化 */

@@ -189,7 +189,7 @@ function wall(col: string): string {
  * 那种串不在这个区间内 —— 实测当前库 1222 万行**全是挂钟格式、0 条 ISO**，
  * 而那些旧日子本来也没有完整的盘中序列，不计入正好。
  */
-function daySeries(db: Db, day: string): MoodPoint[] {
+export function daySeries(db: Db, day: string): MoodPoint[] {
   const rows = db.prepare(
     `SELECT ${wall("ts")} AS ts,
             COUNT(*)                                                        AS n,
