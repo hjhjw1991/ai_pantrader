@@ -19,10 +19,10 @@ beforeEach(() => {
 });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-const cand = (code: string, action: Candidate["action"] = "买入"): Candidate => ({
+const cand = (code: string, action: Candidate["action"] = "买入", extra: Partial<Candidate> = {}): Candidate => ({
   code, name: `票${code}`, action, account: "a",
   triggerPx: 10, stopPx: 9.5, size: 0.1, thesis: "测试逻辑",
-  passedFilters: [], factors: [], score: 1,
+  passedFilters: [], factors: [], score: 1, ...extra,
 });
 
 const card = (gear: any, cands: Candidate[]): SignalCard => ({
@@ -120,10 +120,24 @@ describe("diffAndNotify：只有需要人做动作的才响", () => {
     expect(n.some(x => x.kind === "new_candidate" && x.title.includes("600519"))).toBe(true);
   });
 
-  it("新增的只是观察类不通知 —— 观察不要求动作", () => {
+  it("新增的观察类只发 info 提示 —— 进铃铛但不弹窗不推飞书", () => {
     diffAndNotify(db, card("中性", []), 0);
     diffAndNotify(db, card("中性", [cand("600519", "观察")]), 0);
-    expect(recentNotifications(db).filter(n => n.kind === "new_candidate")).toHaveLength(0);
+    const n = recentNotifications(db);
+    expect(n.filter(x => x.kind === "new_candidate")).toHaveLength(0);
+    const obs = n.filter(x => x.kind === "candidate_observe");
+    expect(obs).toHaveLength(1);
+    expect(obs[0].severity).toBe("info");
+    expect(obs[0].title).toContain("600519");
+  });
+
+  it("观察提示带降级原因（如组合风控），便于回看为何没买", () => {
+    diffAndNotify(db, card("中性", []), 0);
+    diffAndNotify(db, card("中性", [cand("000636", "观察", {
+      rejectedBy: ["组合风控：总仓位预算已用满"],
+    })]), 0);
+    const obs = recentNotifications(db).find(x => x.kind === "candidate_observe");
+    expect(obs!.body).toContain("组合风控");
   });
 
   it("同一只票同一动作重复出现只响一次", () => {

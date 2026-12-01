@@ -2,6 +2,7 @@ import type { Db } from "@/lib/db";
 import { shanghaiTs } from "@/lib/data/clock";
 import type { SignalCard } from "@/lib/contracts";
 import { pushOutbound } from "@/lib/ui/push";
+import { logDecision, planDecisionEntries, rejectWarningsOf } from "@/lib/ui/decision-log";
 
 /**
  * 通知的产生与读取。spec §13：只有关键信号才响。
@@ -158,19 +159,35 @@ function writeSignalState(db: Db, s: SignalState): void {
 }
 
 /**
- * 比对信号卡与上次状态，把**需要人做动作**的变化写成通知。
+ * 比对信号卡与上次状态，把变化写成通知与决策日志。
  *
- * 三类会响：
- *   档位切换   —— 直接改变目标仓位，尤其切到防守（= 空仓）
- *   新增候选   —— 有票到了可买条件
- *   硬线告警   —— 破止损/破灾难位，critical
+ * 通知按级别：
+ *   档位切换   —— warn / 切防守 critical
+ *   新增候选   —— 买入/加仓 warn（要求动作）；观察 info（只进铃铛，不弹窗不推飞书）
+ *   硬线告警   —— critical
  * 首次运行（没有上次状态）不通知：那不是"变化"，只是第一次看到。
+ *
+ * 同时记决策日志（append-only、无保存期限）：候选进/出/否决、档位切换。
+ * notification 只留"响了什么"，回看时看不到"抓到了却降级为观察/被否决"的判定 ——
+ * 2026-11-30 风华高科就是活例子。日志写入吞异常，绝不影响通知主流程。
  */
 export function diffAndNotify(db: Db, card: SignalCard, alertCount = 0): Notification[] {
   const codes = [...new Set(card.candidates.map(c => c.code))].sort().join(",");
   const next: SignalState = { gear: card.env.gear, candidates: codes, alertCount };
   const prev = readSignalState(db);
   writeSignalState(db, next);
+
+  // 决策日志：变化才记，首次跳过（与通知同一口径）。失败不影响主流程。
+  try {
+    const entries = planDecisionEntries({
+      ts: shanghaiTs(), card,
+      prevCodes: prev === null ? null : prev.candidates.split(",").filter(Boolean),
+      prevGear: prev?.gear ?? null,
+      rejectWarnings: rejectWarningsOf(card),
+      first: prev === null,
+    });
+    for (const e of entries) logDecision(db, e);
+  } catch { /* 观测设施，失败不致命 */ }
 
   if (prev === null) return [];    // 首次，无从比较
 
@@ -194,13 +211,26 @@ export function diffAndNotify(db: Db, card: SignalCard, alertCount = 0): Notific
   const prevSet = new Set(prev.candidates.split(",").filter(Boolean));
   const added = card.candidates.filter(c => !prevSet.has(c.code));
   for (const c of added) {
-    if (c.action !== "买入" && c.action !== "加仓") continue;   // 观察类不响
+    const actionable = c.action === "买入" || c.action === "加仓";
+    /**
+     * 观察级也留痕：发 info 级候选提示。info 只进铃铛（前端 notify 分支跳过 info 的
+     * 桌面弹窗、pushOutbound 默认门槛 warn 也不推飞书），不打断人，但回看能看到
+     * "系统抓到了这只票，只是没到可买条件/额度满了"。
+     * 2026-11-30 风华高科被降级为观察却一声不吭，就是这个缺口。
+     */
+    const dedupeKey = actionable
+      ? `cand:${day}:${c.code}:${c.action}`
+      : `cand_observe:${day}:${c.code}`;
     if (pushNotification(db, {
-      kind: "new_candidate", severity: "warn",
-      title: `${c.action} ${c.code} ${c.name}`,
-      body: `触发 ${c.triggerPx ?? "—"} / 止损 ${c.stopPx ?? "—"}｜${c.thesis}`,
-      dedupeKey: `cand:${day}:${c.code}:${c.action}`,
-    })) fired.push("new_candidate");
+      kind: actionable ? "new_candidate" : "candidate_observe",
+      severity: actionable ? "warn" : "info",
+      title: actionable
+        ? `${c.action} ${c.code} ${c.name}`
+        : `观察 ${c.code} ${c.name}（未到可买条件）`,
+      body: `触发 ${c.triggerPx ?? "—"} / 止损 ${c.stopPx ?? "—"}｜${c.thesis}` +
+        (c.rejectedBy?.length ? `｜未买入：${c.rejectedBy.join(" / ")}` : ""),
+      dedupeKey,
+    })) fired.push(actionable ? "new_candidate" : "candidate_observe");
   }
 
   if (next.alertCount > prev.alertCount) {

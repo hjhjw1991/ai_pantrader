@@ -5,7 +5,9 @@ import { todaySignalCard } from "@/lib/ui/adapters/engines";
 import { positionsView } from "@/lib/ui/views";
 import { intradayMood } from "@/lib/sentiment/intraday";
 import { detectCrossDayReversal, readReversalContext } from "@/lib/sentiment/reversal";
+import { readStockReversals } from "@/lib/sentiment/stock-reversal";
 import { diffAndNotify, pushNotification } from "@/lib/ui/notify";
+import { buildDecisionEntry, logDecision } from "@/lib/ui/decision-log";
 import { syncIntradayWatch, type IntradayWatchSync } from "@/lib/data/intraday-watch";
 
 /**
@@ -44,8 +46,9 @@ export async function runSignalWatch(
 
   const moodNotified = moodNotify(db);
   const reversalNotified = reversalNotify(db);
+  const stockReversalNotified = stockReversalNotify(db);
   return {
-    notified: notified + moodNotified + reversalNotified,
+    notified: notified + moodNotified + reversalNotified + stockReversalNotified,
     ...(reason !== undefined ? { reason } : {}),
     ...(watch !== undefined ? { watch } : {}),
   };
@@ -65,10 +68,48 @@ function reversalNotify(db: Db): number {
   try {
     const signal = detectCrossDayReversal(readReversalContext(db));
     if (signal === null) return 0;
-    return pushNotification(db, {
+    const sent = pushNotification(db, {
       kind: signal.kind, severity: signal.level,
       title: signal.title, body: signal.body, dedupeKey: signal.dedupeKey,
-    }) ? 1 : 0;
+    });
+    const ts = shanghaiTs();
+    logDecision(db, buildDecisionEntry({
+      ts, event: "reversal", detail: `${signal.title}｜${signal.body}`,
+      severity: signal.level, notified: sent, dedupeKey: signal.dedupeKey,
+      extra: { strength: signal.strength },
+    }));
+    return sent ? 1 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 个股超跌反弹：昨天大跌、今天盘中强反包（昨日 -2% + 今日 +5%）。
+ *
+ * 候选池三路都是动量型，天然排除"昨天大跌的票"——超声电子 11-30 跌 2.3%、
+ * 12-01 涨停 9.98% 系统毫无反应，补这条独立信号。
+ * 强窗内 warn（飞书+桌面），窗外 info（只进铃铛）。每条都记决策日志，
+ * 包括午后的一般反转，方便回看"系统当时看到了什么"。失败不上抛。
+ */
+function stockReversalNotify(db: Db): number {
+  try {
+    const signals = readStockReversals(db, shanghaiTs());
+    let n = 0;
+    for (const s of signals) {
+      const sent = pushNotification(db, {
+        kind: s.kind, severity: s.level,
+        title: s.title, body: s.body, dedupeKey: s.dedupeKey,
+      });
+      logDecision(db, buildDecisionEntry({
+        ts: shanghaiTs(), event: "stock_reversal",
+        code: s.code, name: s.name, detail: `${s.title}｜${s.body}`,
+        severity: s.level, notified: sent, dedupeKey: s.dedupeKey,
+        extra: { strength: s.strength, netPct: s.netPct },
+      }));
+      if (sent) n++;
+    }
+    return n;
   } catch {
     return 0;
   }
@@ -136,14 +177,22 @@ function moodNotify(db: Db): number {
     const mood = intradayMood(db, shanghaiTs());
     for (const s of mood.signals) {
       // info 级不弹："转强"与"过热"是让人知道，不是要求人做动作。
-      // 通知的原则是"要求人做动作的才响"，弹多了连 critical 一起被无视
-      if (s.level === "info") continue;
-      // 更重的同类今天已经响过（critical 的转弱之后再来 warn 的转弱）：降级不再吵人
-      if (s.supersededBy && alreadyNotified(db, s.supersededBy)) continue;
-      if (pushNotification(db, {
-        kind: `mood_${s.kind}`, severity: s.level,
-        title: s.title, body: s.body, dedupeKey: s.dedupeKey,
-      })) moodNotified++;
+      // 通知的原则是"要求人做动作的才响"，弹多了连 critical 一起被无视。
+      // 但即使不响也记决策日志 —— 回看时要能看到"系统当时判断转强了，只是没打扰你"。
+      const isInfo = s.level === "info";
+      const superseded = !isInfo && s.supersededBy !== undefined
+        && alreadyNotified(db, s.supersededBy);
+      if (!isInfo && !superseded) {
+        if (pushNotification(db, {
+          kind: `mood_${s.kind}`, severity: s.level,
+          title: s.title, body: s.body, dedupeKey: s.dedupeKey,
+        })) moodNotified++;
+      }
+      logDecision(db, buildDecisionEntry({
+        ts: shanghaiTs(), event: `mood_${s.kind}`,
+        detail: `${s.title}｜${s.body}｜${isInfo ? "info 不弹窗" : superseded ? "已被更重信号覆盖" : "已通知"}`,
+        severity: s.level, notified: !isInfo && !superseded, dedupeKey: s.dedupeKey,
+      }));
     }
   } catch {
     // 情绪算不出来不该挡住档位与候选的通知
