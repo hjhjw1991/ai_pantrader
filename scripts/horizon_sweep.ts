@@ -110,8 +110,9 @@ function stat(set: readonly SampleBars[], exit: ExitRule): Stat {
  * 时间止损档位。上限就是 MAX_H —— 超过期满日的档位没有意义，
  * 台账不会让仓位活到期满日之后。
  */
-const HOLDS: Array<number | null> =
-  Array.from({ length: MAX_H }, (_, i) => i + 1).concat([null]);
+const HOLDS: Array<number | null> = [
+  ...Array.from({ length: MAX_H }, (_, i) => i + 1), null,
+];
 const TPS: Array<number | null> = [null, 3, 4, 5, 6, 8, 10, 15];
 
 console.log("\n[horizon] 单轴：持仓期（不止盈）");

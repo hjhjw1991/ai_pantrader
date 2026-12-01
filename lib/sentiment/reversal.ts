@@ -134,6 +134,8 @@ function formHeld(prevIndexPct: number | null, prevClose: Point | null, point: P
  */
 export function detectCrossDayReversal(input: ReversalInput): ReversalSignal | null {
   const { day, prevIndexPct, prevClose, now, nowTs, firstHeldTs } = input;
+  // 显式收窄：formHeld 内部虽也判空，但 TS 无法跨函数收窄调用方的类型
+  if (prevIndexPct === null || prevClose === null || now === null) return null;
   if (!formHeld(prevIndexPct, prevClose, now)) return null;
 
   // 优先用首次出现的时点：09:40 出现的强反转持续到 10:45，仍应算强窗信号
