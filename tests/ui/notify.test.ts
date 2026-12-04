@@ -7,7 +7,7 @@ import { runMigrations } from "@/lib/db/migrate";
 import {
   pushNotification, recentNotifications, notificationsPage, countNotifications,
   markRead, diffAndNotify, readSignalState, maxNotificationId,
-  connectionBackfill, parseReadUpToId,
+  connectionBackfill, parseReadUpToId, alertIdentity,
 } from "@/lib/ui/notify";
 import type { SignalCard, Candidate } from "@/lib/contracts";
 
@@ -160,6 +160,59 @@ describe("diffAndNotify：只有需要人做动作的才响", () => {
     diffAndNotify(db, card("中性", []), 3);
     diffAndNotify(db, card("中性", []), 1);
     expect(recentNotifications(db).filter(n => n.kind === "hard_line")).toHaveLength(0);
+  });
+});
+
+describe("硬线告警按身份去重 —— 修 11-30~12-04 连发 5 天的 bug", () => {
+  const alert = (code: string, line: string, level = "warn") => ({ code, line, level });
+
+  it("同一批告警报价恢复（0→4）不再重发 —— 数量没变、身份也没变", () => {
+    const four = [alert("688126", "止损"), alert("002519", "止损"),
+                  alert("600667", "止损", "danger"), alert("600667", "灾难位", "danger")];
+    diffAndNotify(db, card("中性", []), four);   // 首次，不通知
+    // 模拟开盘前无报价：数据不可用，传 null（保留状态，不是清空）
+    diffAndNotify(db, card("中性", []), null);
+    // 开盘后价格恢复：又是同一批 4 条
+    diffAndNotify(db, card("中性", []), four);
+    expect(recentNotifications(db).filter(n => n.kind === "hard_line")).toHaveLength(0);
+  });
+
+  it("真出现新告警才响一次，且正文写明是哪几条", () => {
+    const old = [alert("600667", "止损")];
+    diffAndNotify(db, card("中性", []), old);    // 首次
+    diffAndNotify(db, card("中性", []), [...old, alert("002519", "灾难位", "danger")]);
+    const n = recentNotifications(db).filter(x => x.kind === "hard_line");
+    expect(n).toHaveLength(1);
+    expect(n[0].body).toContain("002519:灾难位:danger");
+  });
+
+  it("同一批告警跨天不重发 —— 去重键不含日期", () => {
+    const two = [alert("600667", "止损"), alert("002519", "止损")];
+    diffAndNotify(db, card("中性", []), two);
+    diffAndNotify(db, card("中性", []), two);
+    diffAndNotify(db, card("中性", []), two);
+    expect(recentNotifications(db).filter(n => n.kind === "hard_line")).toHaveLength(0);
+  });
+
+  it("告警解除后重新出现 —— 身份回到集合里，再响一次", () => {
+    const one = [alert("600667", "止损")];
+    diffAndNotify(db, card("中性", []), one);
+    diffAndNotify(db, card("中性", []), []);     // 解除了
+    diffAndNotify(db, card("中性", []), one);    // 又破位
+    expect(recentNotifications(db).filter(n => n.kind === "hard_line")).toHaveLength(1);
+  });
+
+  it("告警换了票但数量不变（A→B）→ 仍要响：身份差集才是判据，不是数量", () => {
+    diffAndNotify(db, card("中性", []), [alert("600667", "止损")]);  // 首次
+    diffAndNotify(db, card("中性", []), [alert("002519", "止损")]);  // 数量还是 1，但换了票
+    const n = recentNotifications(db).filter(x => x.kind === "hard_line");
+    expect(n).toHaveLength(1);
+    expect(n[0].body).toContain("002519:止损:warn");
+  });
+
+  it("alertIdentity：级别变化算新告警（止损 warn → 灾难位 danger）", () => {
+    expect(alertIdentity(alert("600667", "止损", "warn")))
+      .not.toBe(alertIdentity(alert("600667", "止损", "danger")));
   });
 });
 

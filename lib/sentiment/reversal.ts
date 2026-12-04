@@ -43,6 +43,25 @@ export const RECOVER_BREADTH_DELTA = 0.20;
 export const RECOVER_LIMIT_DOWN_MAX = 20;
 
 /**
+ * "昨日日内宽度崩盘"口径 —— 昨天大跌的**替代判据**。
+ *
+ * 为什么要补：昨日大跌原先只看指数日线跌幅 ≤ -1.5%。但 A 股指数被权重股护着，
+ * 经常出现"指数只跌 0.1%、个股哀鸿遍野"的日子。实测 11-20（指数日线 -0.24%、
+ * 盘中 avgPct -4.47%、上涨占比 5.2%、跌停 188）、11-25（-3.39%/9.9%/194）、
+ * 12-04（-3.77%/7.8%/142）—— 这三天指数日线都没跌够，大盘反转整周 0 条，
+ * 可用户体感就是"昨天大跌"。次日一旦修复，系统却认不出这是反转。
+ *
+ * 三条同时满足才算崩盘（宁严勿松，避免把普通调整当大跌）：
+ *   - 昨日收盘快照平均涨幅 ≤ -2.5%
+ *   - 上涨占比 ≤ 15%（全市场 5887 只，只有不到 900 只上涨）
+ *   - 跌停 ≥ 50 家
+ * 实测命中 11-20 / 11-25 / 12-04 三天；11-16（-2.21%/19.3%/182）宽度不够不命中。
+ */
+export const CRASH_AVG_PCT_MAX = -2.5;
+export const CRASH_BREADTH_MAX = 0.15;
+export const CRASH_LIMIT_DOWN_MIN = 50;
+
+/**
  * 强反转时间窗（上海挂钟，含首不含尾）。
  * 早盘 09:30–10:40、午后 13:00–13:30 —— 用户明确要求这两个时段出现的才算强信号。
  * 09:30 前是集合竞价，不算盘中反转；午休与尾盘一律不进强窗。
@@ -104,12 +123,26 @@ const fmtPct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
 type Point = Pick<MoodPoint, "breadth" | "avgPct" | "limitDown">;
 
 /**
+ * "昨天确实大跌了吗"——两条口径取其一：
+ *   1. 指数日线跌幅 ≤ -1.5%（传统口径，权重股也跌的真大跌）
+ *   2. 日内宽度崩盘（指数被护盘、但个股普跌的实质大跌，见 CRASH_* 常量注释）
+ * 任一成立即可。prevClose 缺失时只剩口径 1 可用。
+ */
+export function prevWasDown(prevIndexPct: number | null, prevClose: Point | null): boolean {
+  if (prevIndexPct !== null && prevIndexPct <= PREV_DROP_PCT) return true;
+  if (prevClose === null) return false;
+  return prevClose.avgPct <= CRASH_AVG_PCT_MAX
+    && prevClose.breadth <= CRASH_BREADTH_MAX
+    && prevClose.limitDown >= CRASH_LIMIT_DOWN_MIN;
+}
+
+/**
  * 形态条件判定（不含时间窗）。detect 与"找首次出现时点"共用一份，
  * 避免两处各写一遍阈值、改一处漏一处。
  */
 function formHeld(prevIndexPct: number | null, prevClose: Point | null, point: Point | null): boolean {
-  if (prevIndexPct === null || prevClose === null || point === null) return false;
-  return prevIndexPct <= PREV_DROP_PCT
+  if (prevClose === null || point === null) return false;
+  return prevWasDown(prevIndexPct, prevClose)
     && point.breadth >= TODAY_BREADTH_MIN
     && point.avgPct >= TODAY_AVG_PCT_MIN
     && point.breadth - prevClose.breadth >= RECOVER_BREADTH_DELTA
@@ -134,9 +167,17 @@ function formHeld(prevIndexPct: number | null, prevClose: Point | null, point: P
  */
 export function detectCrossDayReversal(input: ReversalInput): ReversalSignal | null {
   const { day, prevIndexPct, prevClose, now, nowTs, firstHeldTs } = input;
-  // 显式收窄：formHeld 内部虽也判空，但 TS 无法跨函数收窄调用方的类型
-  if (prevIndexPct === null || prevClose === null || now === null) return null;
+  // 显式收窄：formHeld 内部虽也判空，但 TS 无法跨函数收窄调用方的类型。
+  // prevIndexPct 允许为 null —— 宽度崩盘口径不依赖指数日线（权重护盘时指数没跌够）。
+  if (prevClose === null || now === null) return null;
   if (!formHeld(prevIndexPct, prevClose, now)) return null;
+
+  // 区分是哪条口径触发，正文要说清"昨天大跌"指什么，不能只报指数
+  const byIndex = prevIndexPct !== null && prevIndexPct <= PREV_DROP_PCT;
+  const prevDesc = byIndex
+    ? `指数 ${fmtPct(prevIndexPct)}`
+    : `日内宽度崩盘（收盘均涨 ${fmtPct(prevClose.avgPct)}、上涨 ${(prevClose.breadth * 100).toFixed(0)}%、跌停 ${prevClose.limitDown} 家）`;
+  const prevShort = byIndex ? `昨跌 ${fmtPct(prevIndexPct)}` : "昨日日内崩盘";
 
   // 优先用首次出现的时点：09:40 出现的强反转持续到 10:45，仍应算强窗信号
   const strength = reversalStrength(firstHeldTs ?? nowTs);
@@ -147,10 +188,10 @@ export function detectCrossDayReversal(input: ReversalInput): ReversalSignal | n
     level: strong ? "warn" : "info",
     strength,
     title: strong
-      ? `强反转：昨跌 ${fmtPct(prevIndexPct)} → 今盘中转强`
-      : `一般反转：昨跌 ${fmtPct(prevIndexPct)} → 今盘中转强（已过强窗）`,
+      ? `强反转：${prevShort} → 今盘中转强`
+      : `一般反转：${prevShort} → 今盘中转强（已过强窗）`,
     body:
-      `昨日指数 ${fmtPct(prevIndexPct)}；今日盘中上涨占比 ${(now.breadth * 100).toFixed(0)}%` +
+      `昨日${prevDesc}；今日盘中上涨占比 ${(now.breadth * 100).toFixed(0)}%` +
       `（较昨收 +${breadthDelta.toFixed(0)}pp）、平均涨幅 ${fmtPct(now.avgPct)}、` +
       `跌停 ${now.limitDown} 家。大跌效应在收缩，盘中已现普涨。` +
       (strong

@@ -7,10 +7,11 @@
 import { describe, expect, it } from "vitest";
 import { makeTempDb, insQuote, insSecurity, insDaily, type TempDb } from "../pit/helpers";
 import {
-  detectCrossDayReversal, readReversalContext, reversalStrength, type ReversalInput,
-  type ReversalStrength,
+  detectCrossDayReversal, readReversalContext, reversalStrength, prevWasDown,
+  type ReversalInput, type ReversalStrength,
   PREV_DROP_PCT, TODAY_BREADTH_MIN, TODAY_AVG_PCT_MIN,
   RECOVER_BREADTH_DELTA, RECOVER_LIMIT_DOWN_MAX,
+  CRASH_AVG_PCT_MAX, CRASH_BREADTH_MAX, CRASH_LIMIT_DOWN_MIN,
   REVERSAL_DEDUPE_PREFIX, REVERSAL_LATE_DEDUPE_PREFIX,
 } from "@/lib/sentiment/reversal";
 
@@ -108,8 +109,42 @@ describe("detectCrossDayReversal — 纯判定", () => {
     }))).not.toBeNull();
   });
 
-  it("昨日指数数据缺失 → 不报（宁漏勿误报）", () => {
-    expect(detectCrossDayReversal(baseInput({ prevIndexPct: null }))).toBeNull();
+  it("昨日指数没跌够、但日内宽度崩盘 → 仍报（补 12-04 那种权重护盘的漏报）", () => {
+    // 12-04 实测：指数日线仅 -0.10%，但收盘 avgPct -3.77%、上涨 7.8%、跌停 142
+    const s = detectCrossDayReversal(baseInput({
+      prevIndexPct: -0.10,
+      prevClose: { breadth: 0.078, avgPct: -3.77, limitDown: 142 },
+    }));
+    expect(s).not.toBeNull();
+    expect(s!.level).toBe("warn");
+    expect(s!.title).toContain("昨日日内崩盘");
+    expect(s!.body).toContain("日内宽度崩盘");
+    expect(s!.body).toContain("-3.77%");
+  });
+
+  it("指数数据缺失但宽度崩盘成立 → 仍报（崩盘口径不依赖日线）", () => {
+    const s = detectCrossDayReversal(baseInput({
+      prevIndexPct: null,
+      prevClose: { breadth: 0.078, avgPct: -3.77, limitDown: 142 },
+    }));
+    expect(s).not.toBeNull();
+    expect(s!.level).toBe("warn");
+  });
+
+  it("指数没跌够、宽度也没崩到阈值 → 不报（普涨不是反转）", () => {
+    // 11-16 实测 -2.21%/19.3%/182：幅度够但宽度不够，不命中
+    expect(detectCrossDayReversal(baseInput({
+      prevIndexPct: -0.3,
+      prevClose: { breadth: 0.193, avgPct: -2.21, limitDown: 182 },
+    }))).toBeNull();
+  });
+
+  it("prevWasDown：指数跌幅与宽度崩盘两条口径任一成立即为真", () => {
+    expect(prevWasDown(PREV_DROP_PCT, null)).toBe(true);                      // 仅指数
+    expect(prevWasDown(-0.1, { breadth: 0.078, avgPct: -3.77, limitDown: 142 })).toBe(true); // 仅崩盘
+    expect(prevWasDown(null, { breadth: 0.078, avgPct: -3.77, limitDown: 142 })).toBe(true);  // 指数缺失
+    expect(prevWasDown(-0.1, { breadth: 0.30, avgPct: -1.0, limitDown: 10 })).toBe(false);    // 都不成立
+    expect(prevWasDown(null, null)).toBe(false);
   });
 
   it("昨收快照缺失 → 不报", () => {
@@ -282,6 +317,29 @@ describe("readReversalContext — db 读取", () => {
     const ctx = readReversalContext(t.db, `${DAY} 10:06:00.000`);
     expect(ctx.prevClose).toBeNull();
     expect(detectCrossDayReversal(ctx)).toBeNull();
+    t.close();
+  });
+
+  it("指数日线横盘 + 昨日宽度崩盘 → 今日转强读得出反转（12-04→次日场景）", () => {
+    const t = setup();
+    // 指数日线几乎没跌：-0.10%（3200 → 3196.8），够不上 -1.5%
+    insDaily(t.db, "sh000001", "2026-11-25", 3200);
+    insDaily(t.db, "sh000001", PREV, 3196.8);
+    // 昨收快照：7.8% 上涨、avgPct -3.77%、跌停 142（seedPoint 的 pctDown 造不出这么多跌停，
+    // 直接改快照补跌停家数 —— 用 -10 的下跌幅度让 limitDown 达标）
+    seedPoint(t.db, `${PREV} 15:05:00.000`, 0.078, 1, -10);
+    // 今日盘中转强：62% 上涨、avgPct +1%、跌停少
+    seedPoint(t.db, `${DAY} 10:05:00.000`, 0.62, 2, -0.4);
+
+    const ctx = readReversalContext(t.db, `${DAY} 10:06:00.000`);
+    expect(ctx.prevIndexPct).toBeCloseTo(-0.1, 2);
+    expect(ctx.prevClose!.breadth).toBeCloseTo(0.078, 2);
+    expect(ctx.prevClose!.avgPct).toBeLessThan(CRASH_AVG_PCT_MAX);
+    expect(ctx.prevClose!.limitDown).toBeGreaterThanOrEqual(CRASH_LIMIT_DOWN_MIN);
+    const s = detectCrossDayReversal(ctx);
+    expect(s).not.toBeNull();
+    expect(s!.level).toBe("warn");
+    expect(s!.title).toContain("昨日日内崩盘");
     t.close();
   });
 });

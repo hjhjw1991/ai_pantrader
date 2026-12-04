@@ -147,12 +147,22 @@ function cardNotify(db: Db): { notified: number; reason?: string; watch?: Intrad
     reason = `盘中盯守名单更新失败：${(e as Error)?.message ?? e}`;
   }
 
-  // 硬线告警数从持仓视图来：破止损/破灾难位是 critical 级，必须响
-  let alerts = 0;
+  // 硬线告警从持仓视图来：破止损/破灾难位是 critical 级，必须响。
+  // 传**告警数组**而不是数量 —— 数量每天会随着"开盘前无报价→0、开盘后恢复→4"
+  // 反复跳变，用数量比较会天天重发同一批告警（11-30~12-04 连发 5 条就是这么来的）。
+  // diffAndNotify 用 code:line:level 身份差集判定，只有真出现新告警才响。
+  let alerts: Array<{ code: string; line: string; level?: string; message?: string }> | null = [];
   try {
-    alerts = positionsView(db, cfg.config).alerts.length;
+    const pv = positionsView(db, cfg.config);
+    alerts = pv.alerts;
+    /**
+     * 有持仓、但一只报价都没有 = 数据还没到，不是"没有告警"。
+     * 此时必须传 null 让 diffAndNotify 保留上次状态：传空数组会把告警身份清空，
+     * 开盘后价格一回来就全被当成"新增"，又是一轮重发。
+     */
+    if (pv.rows.length > 0 && pv.rows.every(r => r.quote === null)) alerts = null;
   } catch {
-    // 持仓算不出来不该挡住档位与候选的通知
+    alerts = null;   // 算不出来同样是"不知道"，不是"没有"
   }
   return {
     notified: diffAndNotify(db, out.card, alerts).length,

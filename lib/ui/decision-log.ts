@@ -134,10 +134,58 @@ export function planDecisionEntries(input: {
     if (now.has(code)) continue;
     f("candidate_exit", "掉出候选池（条件不再满足）", code);
   }
-  for (const w of rejectWarnings) {
-    f("candidate_reject", w);
+  /**
+   * 否决原因聚合：不再一条 warning 一行。
+   *
+   * 实测 12-03/12-04 两天 candidate_reject 共 2490 行，去重后只有 82 种文本 ——
+   * 同一票同一原因每 5 分钟被重写一遍（一天 48 轮），把真正重要的 candidate_enter
+   * （两天才 43 行）彻底淹没。回看时要看的是"今天哪类原因否决得最多"，
+   * 不是第 137 轮的重复行。
+   *
+   * 归一到"否决原因"粒度：剥掉个股代码与引擎前缀，按原因组合计数，一轮只写一条
+   * candidate_reject_summary，detail 里带 top 原因与计数、extra 里带完整分布。
+   */
+  const summary = summarizeRejects(rejectWarnings);
+  if (summary !== null) {
+    out.push(buildDecisionEntry({
+      ts, event: "candidate_reject_summary", detail: summary.detail,
+      severity: "none", extra: summary.extra,
+    }));
   }
   return out;
+}
+
+/**
+ * 把一批否决警告归一成"原因 → 次数"的聚合摘要（纯函数）。
+ *
+ * 输入形如 `688268 被过滤器否决：换手振幅 / 目标匹配，不进候选池`：
+ * 剥掉代码与"被过滤器否决/不进候选池"这类外壳，取冒号后的原因串，按 `/` 拆开排序，
+ * 以原因组合为键计数。无法解析的行保留原文当键，不丢信息。
+ */
+export function summarizeRejects(warnings: string[]): {
+  detail: string;
+  extra: Record<string, unknown>;
+} | null {
+  if (warnings.length === 0) return null;
+  const counts = new Map<string, number>();
+  for (const w of warnings) {
+    const key = rejectReasonKey(w);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const top = ranked.slice(0, 5).map(([k, n]) => `${k}×${n}`).join("、");
+  const more = ranked.length > 5 ? `，另有 ${ranked.length - 5} 种` : "";
+  return {
+    detail: `本轮否决 ${warnings.length} 项（${ranked.length} 类原因）：${top}${more}`,
+    extra: { total: warnings.length, kinds: ranked.length, byReason: Object.fromEntries(ranked) },
+  };
+}
+
+/** 从一条否决警告里抽出可归并的原因键；解析不了就返回原文。 */
+function rejectReasonKey(warning: string): string {
+  const m = warning.match(/被过滤器否决：(.+?)(?:，|$)/);
+  if (m === null) return warning.trim();
+  return m[1].split("/").map(s => s.trim()).filter(Boolean).sort().join(" / ");
 }
 
 /** 从 warnings 中挑出候选否决相关的行（引擎已写成中文，整条留痕即可）。 */

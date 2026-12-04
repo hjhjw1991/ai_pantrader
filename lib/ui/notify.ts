@@ -140,22 +140,36 @@ export interface SignalState {
   gear: string | null;
   candidates: string;
   alertCount: number;
+  /**
+   * 告警身份集合（code:line:level，排序拼接）。用于判断"出现了哪几条新告警"，
+   * 而不是只看数量 —— 开盘前无报价把数清零、开盘后恢复，数量比较会天天误报。
+   */
+  alertKeys: string;
 }
 
 export function readSignalState(db: Db): SignalState | null {
-  const r = db.prepare(`SELECT gear, candidates, alert_count FROM signal_state WHERE id = 1`)
+  const r = db.prepare(`SELECT gear, candidates, alert_count, alert_keys FROM signal_state WHERE id = 1`)
     .get() as any;
   return r === undefined
     ? null
-    : { gear: r.gear, candidates: r.candidates, alertCount: r.alert_count };
+    : { gear: r.gear, candidates: r.candidates, alertCount: r.alert_count, alertKeys: r.alert_keys ?? "" };
 }
 
 function writeSignalState(db: Db, s: SignalState): void {
   db.prepare(
-    `INSERT INTO signal_state (id, ts, gear, candidates, alert_count) VALUES (1, ?, ?, ?, ?)
+    `INSERT INTO signal_state (id, ts, gear, candidates, alert_count, alert_keys) VALUES (1, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, gear = excluded.gear,
-       candidates = excluded.candidates, alert_count = excluded.alert_count`
-  ).run(shanghaiTs(), s.gear, s.candidates, s.alertCount);
+       candidates = excluded.candidates, alert_count = excluded.alert_count,
+       alert_keys = excluded.alert_keys`
+  ).run(shanghaiTs(), s.gear, s.candidates, s.alertCount, s.alertKeys);
+}
+
+/**
+ * 一条硬线告警的身份：同一持仓的同一条线，级别变了算新告警（止损 warn → 灾难位 danger）。
+ * 身份用于跨轮询比对"哪几条是新增的"；正文里的具体价格会变，不能拿正文当身份。
+ */
+export function alertIdentity(a: { code: string; line: string; level?: string }): string {
+  return `${a.code}:${a.line}:${a.level ?? ""}`;
 }
 
 /**
@@ -170,11 +184,33 @@ function writeSignalState(db: Db, s: SignalState): void {
  * 同时记决策日志（append-only、无保存期限）：候选进/出/否决、档位切换。
  * notification 只留"响了什么"，回看时看不到"抓到了却降级为观察/被否决"的判定 ——
  * 2026-11-30 风华高科就是活例子。日志写入吞异常，绝不影响通知主流程。
+ *
+ * 硬线告警按**身份集合**比对，不按数量：
+ *   - 老调用传数字（数量），只为兼容测试/旧接口，仍走数量比较；
+ *   - 主路径传告警数组，用 code:line:level 的差集判"新出现的告警"，
+ *     且去重键不含日期 —— 同一条告警挂一周也只响一次，不会每天重发；
+ *   - 传 null = 告警数据不可用（持仓有票但全无报价，或算失败）。此时**保留上次的
+ *     告警状态**、不做比对 —— 把"不知道"当成"没有"，开盘后价格一恢复就会
+ *     把老告警误判成新增（正是 11-30~12-04 连发 5 天的根因）。
  */
-export function diffAndNotify(db: Db, card: SignalCard, alertCount = 0): Notification[] {
+export function diffAndNotify(
+  db: Db,
+  card: SignalCard,
+  alerts: number | Array<{ code: string; line: string; level?: string; message?: string }> | null = 0
+): Notification[] {
   const codes = [...new Set(card.candidates.map(c => c.code))].sort().join(",");
-  const next: SignalState = { gear: card.env.gear, candidates: codes, alertCount };
   const prev = readSignalState(db);
+  const isList = Array.isArray(alerts);
+  const identities = isList
+    ? [...new Set(alerts.map(alertIdentity))].sort()
+    : [];
+  const next: SignalState = {
+    gear: card.env.gear,
+    candidates: codes,
+    // null（数据不可用）沿用上次值；只有确实算出空集合才清零
+    alertCount: alerts === null ? (prev?.alertCount ?? 0) : isList ? identities.length : alerts,
+    alertKeys: alerts === null ? (prev?.alertKeys ?? "") : identities.join(","),
+  };
   writeSignalState(db, next);
 
   // 决策日志：变化才记，首次跳过（与通知同一口径）。失败不影响主流程。
@@ -233,12 +269,36 @@ export function diffAndNotify(db: Db, card: SignalCard, alertCount = 0): Notific
     })) fired.push(actionable ? "new_candidate" : "candidate_observe");
   }
 
-  if (next.alertCount > prev.alertCount) {
+  /**
+   * 硬线告警：告警是**状态**，不是增量。
+   *
+   * 老 bug（11-30~12-04 连发 5 天）：开盘前无报价 → alerts=0 写进状态；
+   * 开盘后价格进来 → 恢复成 4 → next(4) > prev(0) → 每天一条 critical。
+   * 用户看到的是同一批挂着的告警天天重发，很快就对 critical 脱敏。
+   *
+   * 新口径：只有出现**上次没有的具体告警**（身份差集非空）才响；去重键不含日期，
+   * 同一条告警全生命周期只响一次。告警数变多但都是老面孔（比如某票报价恢复）→ 不响。
+   * 传数字的老调用维持原数量比较，仅为兼容。
+   */
+  const hardLineHit = alerts !== null && (isList
+    ? identities.some(k => !(prev.alertKeys ?? "").split(",").includes(k))
+    : next.alertCount > prev.alertCount);
+  if (hardLineHit) {
+    const added = isList
+      ? identities.filter(k => !(prev.alertKeys ?? "").split(",").includes(k))
+      : [];
+    const detail = added.length > 0
+      ? `新增：${added.join(" / ")}。`
+      : "";
     if (pushNotification(db, {
       kind: "hard_line", severity: "critical",
       title: `硬线告警 ${next.alertCount} 条`,
-      body: "持仓触及止损或灾难位，纪律优先于当下的盘面感觉。",
-      dedupeKey: `hardline:${day}:${next.alertCount}`,
+      body: `${detail}持仓触及止损或灾难位，纪律优先于当下的盘面感觉。`,
+      // 不含日期：同一批告警不会因为跨天、报价恢复就被当成新事件重发。
+      // 身份集合本身参与键，新增了不同告警时能再次响。
+      dedupeKey: isList
+        ? `hardline:${identities.join(",")}`
+        : `hardline:${day}:${next.alertCount}`,
     })) fired.push("hard_line");
   }
 

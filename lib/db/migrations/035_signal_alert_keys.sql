@@ -1,0 +1,11 @@
+-- signal_state 增加告警身份集合。
+--
+-- 为什么需要它：原先只存 alert_count（一个数字），diffAndNotify 用 "next > prev"
+-- 判断要不要发硬线告警。但每天开盘前没有报价，hardLineAlerts 算出的 alerts 是 0，
+-- 开盘后价格一进来又恢复成 4 —— 于是每天都被当成"新增告警"发一条 critical。
+-- 真实库里 11-30~12-04 连发 5 天同一条 "硬线告警 4 条" 就是这么来的。
+--
+-- 告警是状态、不是增量：真正该问的是"出现了哪几条上次没有的具体告警"，
+-- 而不是"数量有没有变大"。存身份集合（code:line:level）才能做这个比较。
+-- alert_count 保留给界面/导出看，新增 alert_keys 供差集判断。
+ALTER TABLE signal_state ADD COLUMN alert_keys TEXT NOT NULL DEFAULT '';

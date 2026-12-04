@@ -6,7 +6,7 @@ import { describe, it, expect } from "vitest";
 import { makeTempDb, insQuote, insDaily, insSecurity } from "../pit/helpers";
 import {
   detectStockReversal, readStockReversals, type StockReversalInput,
-  PREV_DROP_MAX, TODAY_REBOUND_MIN, NET_REBOUND_MIN,
+  PREV_DROP_MAX, TODAY_REBOUND_MIN, TODAY_REBOUND_MAX, NET_REBOUND_MIN, NET_REBOUND_MAX,
 } from "@/lib/sentiment/stock-reversal";
 
 const DAY = "2026-12-01";
@@ -23,16 +23,39 @@ function base(over: Partial<StockReversalInput> = {}): StockReversalInput {
 }
 
 describe("detectStockReversal — 纯判定", () => {
-  it("昨日大跌 + 今日盘中强反包 → warn 级个股反转", () => {
+  it("昨日大跌 + 今日盘中强反包 → info 级观察信号（绝不弹窗追高）", () => {
     const s = detectStockReversal(base());
     expect(s).not.toBeNull();
     expect(s!.kind).toBe("stock_reversal");
-    expect(s!.level).toBe("warn");
+    expect(s!.level).toBe("info");
     expect(s!.strength).toBe("strong");
     expect(s!.code).toBe("000823");
-    expect(s!.title).toContain("强反转");
+    expect(s!.title).toContain("个股超跌反包（观察）");
     expect(s!.body).toContain("-2.30%");
+    expect(s!.body).toContain("不弹窗");
     expect(s!.dedupeKey).toBe(`stock_reversal:${DAY}:000823`);
+    expect(s!.netPct).toBeCloseTo(5.69, 2);
+  });
+
+  it("首次达标涨幅已兑现（≥8%）→ 不报，这是追高不是反包启动", () => {
+    // 12-04 周五 14 只里 9 只首达标 ≥8%，收盘回落——正是要挡的
+    expect(detectStockReversal(base({
+      firstHit: { ts: `${DAY} 09:35:25.285`, pct: TODAY_REBOUND_MAX },
+    }))).toBeNull();
+  });
+
+  it("两日累计涨透（>8%）→ 不报，反包空间已兑现", () => {
+    // 昨日 -2.3% + 今日 +11% = +8.7% > 上限
+    expect(detectStockReversal(base({
+      firstHit: { ts: `${DAY} 09:35:25.285`, pct: 11 },
+    }))).toBeNull();
+  });
+
+  it("超声电子原始案例 7.99% 首次达标 → 仍能留痕（初衷不被误伤）", () => {
+    const s = detectStockReversal(base({
+      firstHit: { ts: `${DAY} 09:50:25.285`, pct: 7.99 },
+    }));
+    expect(s).not.toBeNull();
     expect(s!.netPct).toBeCloseTo(5.69, 2);
   });
 
@@ -60,13 +83,13 @@ describe("detectStockReversal — 纯判定", () => {
     }))).not.toBeNull();
   });
 
-  it("午后才达标 → info 级一般反转，去重键独立", () => {
+  it("午后才达标 → 仍是 info，正文说明已过强窗，但去重键与强窗共用", () => {
     const s = detectStockReversal(base({
-      firstHit: { ts: `${DAY} 14:10:00.000`, pct: 8 },
+      firstHit: { ts: `${DAY} 14:10:00.000`, pct: 6 },
     }));
     expect(s!.level).toBe("info");
-    expect(s!.title).toContain("一般反转");
-    expect(s!.dedupeKey).toBe(`stock_reversal:late:${DAY}:000823`);
+    expect(s!.body).toContain("已过强窗");
+    expect(s!.dedupeKey).toBe(`stock_reversal:${DAY}:000823`);
   });
 
   it("昨日日线数据缺失 → 不报", () => {
@@ -104,8 +127,19 @@ describe("readStockReversals — db 读取", () => {
     expect(sigs).toHaveLength(1);
     expect(sigs[0].code).toBe("000823");
     expect(sigs[0].name).toBe("超声电子");
-    expect(sigs[0].level).toBe("warn");
+    expect(sigs[0].level).toBe("info");
     expect(sigs[0].netPct).toBeCloseTo(5.69, 2);
+    t.close();
+  });
+
+  it("高开已兑现的票被挡在门外（首时点 +11%，后回落到 +7% 也不报）", () => {
+    const t = makeTempDb();
+    insSecurity(t.db, "301225", { name: "高开票" });
+    insDaily(t.db, "301225", "2026-11-27", 22.56);
+    insDaily(t.db, "301225", PREV, 22.04);   // -2.3%
+    insQuote(t.db, "301225", `${DAY} 09:35:00.000`, 24.53, { pct: 11.3 }); // 首达标已兑现
+    insQuote(t.db, "301225", `${DAY} 10:05:00.000`, 23.58, { pct: 7 });    // 回落到 +7%
+    expect(readStockReversals(t.db, `${DAY} 10:06:00.000`)).toHaveLength(0);
     t.close();
   });
 
@@ -115,7 +149,9 @@ describe("readStockReversals — db 读取", () => {
     insDaily(t.db, "000823", "2026-11-27", 22.56);
     insDaily(t.db, "000823", PREV, 22.04);
     insQuote(t.db, "000823", `${DAY} 09:35:00.000`, 22.5, { pct: 2 });
-    insQuote(t.db, "000823", `${DAY} 10:05:00.000`, 24.24, { pct: 9.98 });
+    // 用 +7.5% 而非涨停：涨停已超过 TODAY_REBOUND_MAX，会被追高闸门挡掉，
+    // 那就测不出 asOf 截断本身了
+    insQuote(t.db, "000823", `${DAY} 10:05:00.000`, 23.69, { pct: 7.5 });
 
     expect(readStockReversals(t.db, `${DAY} 10:00:00.000`)).toHaveLength(0);
     expect(readStockReversals(t.db, `${DAY} 10:06:00.000`)).toHaveLength(1);
@@ -132,7 +168,8 @@ describe("readStockReversals — db 读取", () => {
 
     const sigs = readStockReversals(t.db, `${DAY} 14:11:00.000`);
     expect(sigs).toHaveLength(1);
-    expect(sigs[0].level).toBe("warn");   // 按首次 09:50 判，不按最新 14:10
+    expect(sigs[0].strength).toBe("strong");  // 按首次 09:50 判，不按最新 14:10
+    expect(sigs[0].body).toContain("强窗内");
     t.close();
   });
 

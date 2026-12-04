@@ -10,7 +10,7 @@ import { openDb } from "@/lib/db";
 import { runMigrations } from "@/lib/db/migrate";
 import {
   buildDecisionEntry, logDecision, readDecisionLog,
-  planDecisionEntries, rejectWarningsOf,
+  planDecisionEntries, rejectWarningsOf, summarizeRejects,
 } from "@/lib/ui/decision-log";
 import type { SignalCard, Candidate } from "@/lib/contracts";
 
@@ -132,15 +132,20 @@ describe("planDecisionEntries — 只记变化", () => {
     expect(entries.some(e => e.event === "gear_change" && e.detail.includes("进攻 → 防守"))).toBe(true);
   });
 
-  it("否决警告逐条记 candidate_reject", () => {
+  it("否决警告聚合成一条 summary，不再逐条刷屏", () => {
     const entries = planDecisionEntries({
       ts: TS, card: card("进攻", []),
       prevCodes: [], prevGear: "进攻",
-      rejectWarnings: ["000823 被过滤器否决：均线空头"], first: false,
+      rejectWarnings: [
+        "000823 被过滤器否决：均线空头，不进候选池",
+        "600519 被过滤器否决：均线空头，不进候选池",
+      ], first: false,
     });
     expect(entries).toHaveLength(1);
-    expect(entries[0].event).toBe("candidate_reject");
-    expect(entries[0].detail).toContain("000823");
+    expect(entries[0].event).toBe("candidate_reject_summary");
+    expect(entries[0].detail).toContain("否决 2 项");
+    expect(entries[0].detail).toContain("均线空头×2");
+    expect(JSON.parse(entries[0].extra!).byReason["均线空头"]).toBe(2);
   });
 
   it("rejectWarningsOf 只挑否决相关，忽略普通警告", () => {
@@ -153,5 +158,48 @@ describe("planDecisionEntries — 只记变化", () => {
     expect(w).toHaveLength(2);
     expect(w[0]).toContain("000823");
     expect(w[1]).toContain("000636");
+  });
+});
+
+describe("summarizeRejects — 否决原因归并", () => {
+  it("剥掉个股代码，按原因组合计数（12-04 实测同类文本重复 48 次）", () => {
+    const s = summarizeRejects([
+      "688268 被过滤器否决：换手振幅 / 目标匹配，不进候选池",
+      "603398 被过滤器否决：换手振幅 / 目标匹配，不进候选池",
+      "600500 被过滤器否决：换手振幅，不进候选池",
+    ])!;
+    expect(s.extra.total).toBe(3);
+    expect(s.extra.kinds).toBe(2);
+    const by = s.extra.byReason as Record<string, number>;
+    expect(by["换手振幅 / 目标匹配"]).toBe(2);  // 拆开排序后归并
+    expect(by["换手振幅"]).toBe(1);
+    expect(s.detail).toContain("否决 3 项（2 类原因）");
+  });
+
+  it("原因顺序不同但集合相同 → 归并为一类", () => {
+    const s = summarizeRejects([
+      "A 被过滤器否决：位置 / 换手振幅，不进候选池",
+      "B 被过滤器否决：换手振幅 / 位置，不进候选池",
+    ])!;
+    expect(s.extra.kinds).toBe(1);
+    expect((s.extra.byReason as Record<string, number>)["位置 / 换手振幅"]).toBe(2);
+  });
+
+  it("无法解析的行保留原文，不丢信息", () => {
+    const s = summarizeRejects(["某票讲不出买入逻辑", "另一票定不出触发价，跳过"])!;
+    expect(s.extra.kinds).toBe(2);
+    expect(s.detail).toContain("讲不出买入逻辑");
+  });
+
+  it("空输入返回 null", () => {
+    expect(summarizeRejects([])).toBeNull();
+  });
+
+  it("超过 5 类只显示 top5，但 extra 保留完整分布", () => {
+    const reasons = ["甲", "乙", "丙", "丁", "戊", "己", "庚"];
+    const s = summarizeRejects(reasons.map(r => `X 被过滤器否决：${r}，不进候选池`))!;
+    expect(s.extra.kinds).toBe(7);
+    expect(Object.keys(s.extra.byReason as object)).toHaveLength(7);
+    expect(s.detail).toContain("另有 2 种");
   });
 });

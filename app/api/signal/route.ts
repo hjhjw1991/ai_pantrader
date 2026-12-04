@@ -29,7 +29,9 @@ export function GET() {
     // 放在这里是因为信号卡本来就在这条路径上算好了 —— 另起一个 job 重算等于算两遍。
     // 只读的调用方（比如导出）不会走到这里，所以不会产生噪音通知。
     try {
-      const alerts = positionsView(db, cfg.config).alerts.length;
+      const pv = positionsView(db, cfg.config);
+      // 有持仓无报价 = 数据没到，传 null 保留上次告警状态；传空数组会导致开盘后重发
+      const alerts = pv.rows.length > 0 && pv.rows.every(r => r.quote === null) ? null : pv.alerts;
       diffAndNotify(db, r.card, alerts);
     } catch {
       // 通知是增强，算不出来绝不能影响信号卡本身返回

@@ -6,7 +6,10 @@
  * 系统从头到尾没有它 —— 这不是漏报，是能力缺口。这里补一条独立信号。
  *
  * 与大盘反转（reversal.ts）的区别：那个判指数/市场宽度，这个判**单只个股**。
- * 两者共用同一套强窗与分级口径（09:30–10:40 / 13:00–13:30 内才 warn）。
+ * 两者共用同一套强窗口径（09:30–10:40 / 13:00–13:30），但**级别不同**：
+ * 大盘反转是真要求人重新评估仓位的信号，强窗内 warn；个股超跌反包只是观察线索，
+ * 一律 info —— 2026-12-04 实测 14 只 warn 弹窗，首达标涨幅均值 +8.89%，
+ * 到收盘均值只剩 +5.38%、9 只回落，追高即套。弹窗会诱导追高，铃铛留痕才对。
  *
  * 数据源：昨日跌幅取 kline_daily 相邻两根日线（昨晚已入库，可信）；
  * 今日盘中涨幅取 quote_snapshot 的 pct（每 5 分钟一次）。**没有 kline_min 时也能判** ——
@@ -23,8 +26,21 @@ import { reversalStrength, type ReversalStrength } from "@/lib/sentiment/reversa
 export const PREV_DROP_MAX = -2.0;
 /** 今日盘中涨幅达到此线才算"反包启动"（百分点）。+5 ≈ 强势反包 */
 export const TODAY_REBOUND_MIN = 5.0;
+/**
+ * 首次达标涨幅超过此线 = 信号出现时当日涨幅已兑现大半，不再算"反包启动"，而是追高。
+ * 12-04 周五 14 只首达标均值 +8.89%（09:35 就有 +10%~+12%）、收盘均值只剩 +5.38%：
+ * 开盘就冲到这个位置的票，等系统发通知时涨幅已经没了，弹窗等于让人高位接盘。
+ * 取 8% 是分界：超声电子 12-01 首次达标 +7.99% 仍能报（用户初衷），
+ * 而周五 14 只里有 9 只 ≥8.0% 被挡在门外。
+ */
+export const TODAY_REBOUND_MAX = 8.0;
 /** 两日累计涨幅下限（今 + 昨）：确保是真反包，不是跌多了反弹一点 */
 export const NET_REBOUND_MIN = 2.0;
+/**
+ * 两日累计涨幅上限：超过说明两天内已经涨透，反包空间兑现完毕。
+ * 12-04 涨幅最猛的 301225 累计 +8.08%、000417 +7.53%，都在高位。
+ */
+export const NET_REBOUND_MAX = 8.0;
 /** 一次最多报几只：避免全市场普涨时刷屏；按两日累计涨幅排序取前几 */
 export const MAX_SIGNALS = 8;
 
@@ -42,7 +58,11 @@ export interface StockReversalInput {
 
 export interface StockReversalSignal {
   kind: "stock_reversal";
-  level: "warn" | "info";
+  /**
+   * 恒为 info。个股超跌反包是观察线索，不是要求立即动作的买入信号 ——
+   * 只进铃铛供回看，不弹窗、不推飞书。级别字段保留是为了和通知表格式对齐。
+   */
+  level: "info";
   strength: ReversalStrength;
   code: string;
   name: string | null;
@@ -55,42 +75,41 @@ export interface StockReversalSignal {
 /**
  * 个股超跌反弹判定（纯函数）。
  *
- * 三条件全中才出信号：
+ * 五个条件全中才出信号：
  *   1. 昨日跌幅 ≤ -2.0%
- *   2. 今日盘中涨幅 ≥ +5.0%（首次达标时点）
- *   3. 两日累计 ≥ +2.0%（真反包，不是弱反弹）
- * 数据缺失一律不报。强弱按首次达标时点分窗（与大盘反转同口径）。
+ *   2. 今日盘中首次达标涨幅 ∈ [+5.0%, +8.0%] —— 下限是"启动"，上限挡"已兑现的追高"
+ *   3. 两日累计涨幅 ∈ [+2.0%, +8.0%] —— 真反包，但没涨透
+ *   4. 数据齐全
+ * 数据缺失一律不报。强弱按首次达标时点分窗（与大盘反转同口径），但**只影响正文措辞，
+ * 不影响级别**：个股反包一律 info，铃铛留痕，绝不弹窗诱导追高。
  */
 export function detectStockReversal(input: StockReversalInput): StockReversalSignal | null {
   const { day, code, name, prevPct, firstHit, latestPct } = input;
   if (prevPct === null || firstHit === null || latestPct === null) return null;
   if (prevPct > PREV_DROP_MAX) return null;
-  if (firstHit.pct < TODAY_REBOUND_MIN) return null;
+  if (firstHit.pct < TODAY_REBOUND_MIN || firstHit.pct >= TODAY_REBOUND_MAX) return null;
 
   const netPct = prevPct + firstHit.pct;
-  if (netPct < NET_REBOUND_MIN) return null;
+  if (netPct < NET_REBOUND_MIN || netPct > NET_REBOUND_MAX) return null;
 
   const strength = reversalStrength(firstHit.ts);
-  const strong = strength === "strong";
   const label = name ? `${code} ${name}` : code;
   return {
     kind: "stock_reversal",
-    level: strong ? "warn" : "info",
+    level: "info",
     strength,
     code, name,
-    title: strong
-      ? `个股强反转（超跌反包）：${label}`
-      : `个股一般反转：${label}（已过强窗）`,
+    title: `个股超跌反包（观察）：${label}`,
     body:
       `昨日 ${prevPct.toFixed(2)}%，今日盘中首次 +${firstHit.pct.toFixed(2)}%` +
       `（${firstHit.ts.slice(11, 16)}），两日累计 +${netPct.toFixed(2)}%。` +
-      (strong
-        ? `强窗内出现，超跌反包值得重新评估。`
+      (strength === "strong"
+        ? `强窗内（09:30–10:40 / 13:00–13:30）出现，供回看评估。`
         : `已过强窗，仅作观察。`) +
-      `注：这是超跌反弹提示，非买入建议；介入仍按既定选股与止损纪律。`,
-    dedupeKey: strong
-      ? `stock_reversal:${day}:${code}`
-      : `stock_reversal:late:${day}:${code}`,
+      `本信号只进铃铛、不弹窗：超跌反包高波动、追高即套的教训很多（12-04 实测 14 只弹窗后 9 只回落）。` +
+      `介入仍按既定选股、触发价与止损纪律。`,
+    // 强弱共用同一个键：同票同日无论何时达标都只留一条，避免强窗一条、窗外再一条
+    dedupeKey: `stock_reversal:${day}:${code}`,
     netPct,
   };
 }
@@ -104,7 +123,10 @@ export function detectStockReversal(input: StockReversalInput): StockReversalSig
  */
 export function readStockReversals(db: Db, asOf = shanghaiTs()): StockReversalSignal[] {
   const day = asOf.slice(0, 10);
-  // 今日盘中到 asOf 为止、涨幅达标的快照（每个时点一行，按 code+时点）
+  // 今日盘中到 asOf 为止、涨幅达标的快照（每个时点一行，按 code+时点）。
+  // 上限不在 SQL 卡：firstHit 必须是"首次达到 +5%"那一刻的涨幅，
+  // 若那一下就冲到 +10% 就该整只排除；若先 +10% 后回落到 +7% 再报，
+  // 等于把下跌途中的回踩当反包启动，正是追高要防的。上限统一由纯函数判。
   const hits = db.prepare(
     `SELECT code, ts, pct FROM quote_snapshot
       WHERE ts >= ? AND ts <= ? AND pct >= ?
@@ -135,7 +157,8 @@ export function readStockReversals(db: Db, asOf = shanghaiTs()): StockReversalSi
     });
     if (sig !== null) out.push(sig);
   }
-  // 强的优先、反包力度大的优先，限量防爆屏
-  out.sort((a, b) => (a.level === b.level ? b.netPct - a.netPct : a.level === "warn" ? -1 : 1));
+  // 反包力度温和的优先（netPct 低 = 没涨透、还有空间），限量防爆屏。
+  // 不再按 level 排：所有信号都是 info，按强窗排序只会把最该看的温和反包挤掉。
+  out.sort((a, b) => a.netPct - b.netPct);
   return out.slice(0, MAX_SIGNALS);
 }
