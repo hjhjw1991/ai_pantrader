@@ -183,3 +183,28 @@ describe("删除存档接口", () => {
     expect(db.prepare("SELECT COUNT(*) c FROM backtest_report").get()).toEqual({ c: 0 });
   });
 });
+
+describe("存档 label（migration 036）", () => {
+  it("迁移后存的说明能在列表里读到；不给 label 为 null", () => {
+    saveBacktestReport(db, input({ label: "default@1.0.0 · 临时参数 a=1" }));
+    saveBacktestReport(db, input());
+    const labels = backtestReports(db).map(r => r.label).sort();
+    expect(labels).toEqual(["default@1.0.0 · 临时参数 a=1", null].sort());
+  });
+
+  it("未迁移的旧库（无 label 列）照样能存能列 —— 网页可能先于守护进程更新", () => {
+    db.exec("ALTER TABLE backtest_report DROP COLUMN label");
+    const id = saveBacktestReport(db, input({ label: "丢掉也不该报错" }));
+    expect(backtestReportById(db, id)).not.toBeNull();
+    expect(backtestReports(db)[0].label).toBeNull();
+  });
+
+  it("迁移前已有的存档在迁移后 label 为 null，其余不变", () => {
+    db.exec("ALTER TABLE backtest_report DROP COLUMN label");
+    saveBacktestReport(db, input());
+    db.exec("ALTER TABLE backtest_report ADD COLUMN label TEXT");
+    const [r] = backtestReports(db);
+    expect(r.label).toBeNull();
+    expect(r.strategyVersion).toBe("1.0.0");
+  });
+});

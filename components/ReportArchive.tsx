@@ -57,7 +57,7 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
   async function remove(row: ReportSummary) {
     const id = row.id;
     // 删了就是真没了：报告是不可变快照，四年跨度重跑约 6 分钟，36 点扫描约 3.7 小时
-    const label = `${row.ts.slice(5, 19)} ${row.strategyId}@${row.strategyVersion} ${row.from} → ${row.to}`;
+    const label = `${row.ts.slice(5, 19)} ${row.label ?? `${row.strategyId}@${row.strategyVersion}`} ${row.from} → ${row.to}`;
     if (!window.confirm(`删除这份存档？\n${label}\n\n删掉只能重跑，不会自动回来。`)) return;
 
     setBusy(true); setDeletingId(id); setErr(null); setNote(null);
@@ -129,7 +129,9 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
                   <tr key={r.id} className={openId === r.id ? "text-ink" : undefined}>
                     <td className="num text-ink-3">{r.ts.slice(5, 19)}</td>
                     <td>{r.kind === "sweep" ? `扫描 ${r.evaluated ?? "—"} 点` : "回测"}</td>
-                    <td className="text-ink-2">{r.strategyId}@{r.strategyVersion}</td>
+                    <td className="text-ink-2 max-w-[22rem] truncate" title={r.label ?? undefined}>
+                      {r.label ?? `${r.strategyId}@${r.strategyVersion}`}
+                    </td>
                     <td className="num text-ink-3">{r.from} → {r.to}</td>
                     {/* 扫描没有单点指标，如实画破折号，不拿最优点的数字冒充整体 */}
                     <td className="num">{pct(r.annualReturn)}</td>

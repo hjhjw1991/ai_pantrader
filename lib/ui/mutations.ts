@@ -165,6 +165,8 @@ export interface SaveReportInput {
   metrics: { annualReturn: number; maxDrawdown: number; calmar: number; trades: number } | null;
   /** 扫描独有：扫了几个点 */
   evaluated?: number;
+  /** 给列表看的"这次跑的是谁"（组合、临时参数）。migration 036 之前的库没有这一列，就不存 */
+  label?: string;
   report: unknown;
 }
 
@@ -187,16 +189,20 @@ export const REPORT_KEEP = 50;
 export function saveBacktestReport(db: Db, i: SaveReportInput): string {
   const ts = shanghaiTs();
   const id = `${ts.replace(/[^0-9]/g, "")}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+  // 网页可能先于守护进程更新（迁移由守护进程启动时跑），label 列不一定已经有了：
+  // 有就存，没有就照旧存，不能因为一行说明把几分钟算出来的报告丢掉
+  const withLabel = hasLabelColumn(db);
   db.prepare(
     `INSERT INTO backtest_report
        (id, ts, kind, strategy_id, strategy_ver, from_date, to_date, initial_cash,
-        annual_return, max_drawdown, calmar, trades, evaluated, report_json)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        annual_return, max_drawdown, calmar, trades, evaluated, report_json${withLabel ? ", label" : ""})
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?${withLabel ? ",?" : ""})`
   ).run(
     id, ts, i.kind, i.strategyId, i.strategyVersion, i.from, i.to, i.initialCash,
     i.metrics?.annualReturn ?? null, i.metrics?.maxDrawdown ?? null,
     i.metrics?.calmar ?? null, i.metrics?.trades ?? null,
-    i.evaluated ?? null, JSON.stringify(i.report)
+    i.evaluated ?? null, JSON.stringify(i.report),
+    ...(withLabel ? [i.label ?? null] : [])
   );
 
   // 超额的按时间从旧到新删。用子查询选出要保留的，而不是先数再算偏移 ——
@@ -208,6 +214,12 @@ export function saveBacktestReport(db: Db, i: SaveReportInput): string {
   ).run(REPORT_KEEP);
 
   return id;
+}
+
+/** backtest_report 有没有 label 列（migration 036） */
+export function hasLabelColumn(db: Db): boolean {
+  return (db.prepare("PRAGMA table_info(backtest_report)").all() as Array<{ name: string }>)
+    .some(c => c.name === "label");
 }
 
 /**

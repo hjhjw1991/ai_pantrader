@@ -894,6 +894,12 @@ export function advisorOutputs(db: Db, limit = 50): AdvisorRow[] {
 
 // ═══════════════════════════ 回测存档 ═══════════════════════════
 
+/** label 列在不在（migration 036）。同上，落后时退化成不读 */
+function hasLabelCol(db: Db): boolean {
+  return (db.prepare("PRAGMA table_info(backtest_report)").all() as Array<{ name: string }>)
+    .some(c => c.name === "label");
+}
+
 /** 表在不在。migration 落后于代码时用它退化，而不是抛到页面上 */
 function hasTable(db: Db, name: string): boolean {
   return db.prepare(
@@ -915,6 +921,8 @@ export interface ReportSummary {
   calmar: number | null;
   trades: number | null;
   evaluated: number | null;
+  /** 这次跑的是谁（组合、临时参数）。旧存档 / 未迁移的库为 null，显示时退回 id@版本 */
+  label: string | null;
 }
 
 /**
@@ -928,7 +936,7 @@ export function backtestReports(db: Db, limit = 50): ReportSummary[] {
   if (!hasTable(db, "backtest_report")) return [];
   const rows = db.prepare(
     `SELECT id, ts, kind, strategy_id, strategy_ver, from_date, to_date, initial_cash,
-            annual_return, max_drawdown, calmar, trades, evaluated
+            annual_return, max_drawdown, calmar, trades, evaluated${hasLabelCol(db) ? ", label" : ""}
        FROM backtest_report ORDER BY ts DESC LIMIT ?`
   ).all(limit) as Array<Record<string, unknown>>;
   return rows.map(r => ({
@@ -945,6 +953,7 @@ export function backtestReports(db: Db, limit = 50): ReportSummary[] {
     calmar: r.calmar === null ? null : Number(r.calmar),
     trades: r.trades === null ? null : Number(r.trades),
     evaluated: r.evaluated === null ? null : Number(r.evaluated),
+    label: typeof r.label === "string" && r.label !== "" ? r.label : null,
   }));
 }
 
