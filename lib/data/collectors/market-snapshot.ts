@@ -28,18 +28,25 @@ export async function collectMarketSnapshot(
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
 
+  /**
+   * 整轮攒齐再一次性写入（一个事务）。
+   *
+   * 以前每批各自提交：第一批 60 行一落库，MAX(ts) 就变了，SSE 立刻推 data，
+   * 页面跟着刷新 —— 渲染的是只写了约 1% 的快照（涨跌家数、情绪温度全是错的），
+   * 要等下一次刷新才对。攒在内存里只有几千行，成本可以忽略；
+   * 失败批次照旧记缺口，成功的那部分照旧落库，只是落库时刻挪到了轮末。
+   *
+   * 进度回调里的 written 因此是"已取到、待落库"的行数，结尾与返回值一致。
+   */
+  type Quotes = Awaited<ReturnType<typeof fetchGtimgBatch>>;
+  const fetched: Quotes = [];
   let written = 0, failedBatches = 0;
   const batches = [...chunk(codes, GTIMG_BATCH_SIZE)];
   let done = 0;
   for (const batch of batches) {
     try {
       const quotes = await fetchGtimgBatch(client, batch);
-      db.transaction((qs: typeof quotes) => {
-        for (const q of qs) {
-          stmt.run(ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
-                   JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose }));
-        }
-      })(quotes);
+      fetched.push(...quotes);
       written += quotes.length;
     } catch (e: any) {
       failedBatches++;
@@ -50,5 +57,11 @@ export async function collectMarketSnapshot(
     done++;
     onProgress?.({ done, total: batches.length, written, failedBatches });
   }
+  db.transaction((qs: Quotes) => {
+    for (const q of qs) {
+      stmt.run(ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
+               JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose }));
+    }
+  })(fetched);
   return { written, failedBatches };
 }

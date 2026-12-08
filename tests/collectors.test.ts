@@ -61,6 +61,50 @@ describe("collectMarketSnapshot", () => {
     expect((gaps[0] as any).kind).toBe("quote_snapshot");
   });
 
+  /**
+   * A round must become visible all at once. The SSE route treats a new MAX(ts) as
+   * "fresh data" and the page refreshes immediately; if batches commit one by one,
+   * the page renders a snapshot that is ~1% written.
+   */
+  it("一轮快照整体可见：采集中途读者看不到本轮任何一行", async () => {
+    const codes = Array.from({ length: 130 }, (_, i) => String(600000 + i));
+    const text = codes.map(c => gtimgLine(c, "x", "1.0")).join("\n");
+    const seenMidway: number[] = [];
+    let calls = 0;
+    const client = {
+      ...clientReturning(text),
+      async get() {
+        if (calls++ > 0) {
+          seenMidway.push((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n);
+        }
+        return { ok: true as const, text, status: 200, latencyMs: 3 };
+      },
+    };
+    const r = await collectMarketSnapshot(db, client as any, codes);
+    expect(seenMidway).toEqual([0, 0]);
+    expect(r.failedBatches).toBe(0);
+    expect((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n).toBe(130);
+  });
+
+  it("部分批次失败：成功的那部分仍然落库", async () => {
+    const codes = Array.from({ length: 130 }, (_, i) => String(600000 + i));
+    const text = codes.map(c => gtimgLine(c, "x", "1.0")).join("\n");
+    let calls = 0;
+    const client = {
+      ...clientReturning(text),
+      async get() {
+        return calls++ === 1
+          ? { ok: false as const, error: "boom", latencyMs: 1 }
+          : { ok: true as const, text, status: 200, latencyMs: 3 };
+      },
+    };
+    const r = await collectMarketSnapshot(db, client as any, codes);
+    expect(r.failedBatches).toBe(1);
+    expect(r.written).toBeGreaterThan(0);
+    // the stub returns every line for every batch, so rows are deduped by (ts, code)
+    expect((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n).toBe(130);
+  });
+
   it("超过 60 只自动分批", async () => {
     const codes = Array.from({ length: 130 }, (_, i) => String(600000 + i));
     const text = codes.map(c => gtimgLine(c, "x", "1.0")).join("\n");
