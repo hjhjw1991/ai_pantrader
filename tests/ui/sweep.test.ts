@@ -22,6 +22,16 @@ const base = (() => {
 })();
 
 describe("overrideConfigParams", () => {
+  it("原型链路径一律拒，且不改动 Object.prototype", () => {
+    const before = Object.prototype.hasOwnProperty;
+    for (const k of ["__proto__.hasOwnProperty", "constructor.prototype.x", "择时.__proto__.toString", "择时.toString", "toString"]) {
+      const r = overrideConfigParams(base, { [k]: 1 });
+      expect(r.ok, k).toBe(false);
+    }
+    expect(Object.prototype.hasOwnProperty).toBe(before);
+    expect(({} as Record<string, unknown>).x).toBeUndefined();
+  });
+
   it("覆盖已存在的纯量并通过校验", () => {
     const r = overrideConfigParams(base, { "择时.仓位档位.进攻": 0.6 });
     expect(r.ok).toBe(true);

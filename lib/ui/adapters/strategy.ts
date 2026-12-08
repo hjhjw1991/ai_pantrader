@@ -305,10 +305,20 @@ export function overrideConfigParams(
   overrides: Record<string, unknown>
 ): { ok: true; config: StrategyConfig } | { ok: false; reason: string } {
   const next = JSON.parse(JSON.stringify(config)) as Record<string, unknown>;
+  const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
   for (const [dotted, value] of Object.entries(overrides)) {
     const segs = dotted.split(".");
+    /**
+     * 路径来自请求体。`__proto__.hasOwnProperty` 这种路径会顺着原型链走到 Object.prototype
+     * 并把它改掉 —— 改在校验之前，回 400 也撤不回来，整个网页进程从此异常。
+     * 所以这几个名字一律拒，且每一段都只认对象**自己的**键，不认继承来的。
+     */
+    if (segs.some(s => s === "__proto__" || s === "constructor" || s === "prototype")) {
+      return { ok: false, reason: `参数路径非法：${dotted}` };
+    }
     let node: Record<string, unknown> = next;
     for (const s of segs.slice(0, -1)) {
+      if (!own(node, s)) return { ok: false, reason: `参数路径不存在：${dotted}（在 ${s} 处断了）` };
       const child = node[s];
       if (child === null || typeof child !== "object" || Array.isArray(child)) {
         return { ok: false, reason: `参数路径不存在：${dotted}（在 ${s} 处断了）` };
@@ -316,7 +326,7 @@ export function overrideConfigParams(
       node = child as Record<string, unknown>;
     }
     const leaf = segs[segs.length - 1];
-    if (!(leaf in node)) return { ok: false, reason: `参数路径不存在：${dotted}` };
+    if (!own(node, leaf)) return { ok: false, reason: `参数路径不存在：${dotted}` };
     const cur = node[leaf];
     if (cur !== null && typeof cur === "object") {
       return { ok: false, reason: `${dotted} 不是纯量，扫描只支持纯量轴` };
