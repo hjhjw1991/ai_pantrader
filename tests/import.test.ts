@@ -181,4 +181,26 @@ describe("importBak", () => {
     expect(r).toEqual({ price: 14, quote_ts: null });
     check.close();
   });
+  it("merge 旧备份覆盖已有行：包里没有的列保留本地值", async () => {
+    const srcPath = path.join(dir, "old2.db");
+    const src = seed(srcPath, []);
+    src.exec("ALTER TABLE quote_snapshot DROP COLUMN quote_ts");
+    src.prepare("INSERT INTO quote_snapshot (ts, code, price) VALUES (?, ?, ?)")
+      .run("2026-07-31 10:00:00.000", "601012", 15);
+    const bak = path.join(dir, "old2.ptbak");
+    await exportBak(src, srcPath, bak);
+    src.close();
+
+    const dstPath = path.join(dir, "dst2.db");
+    const dst = seed(dstPath, []);
+    dst.prepare("INSERT INTO quote_snapshot (ts, code, price, quote_ts) VALUES (?, ?, ?, ?)")
+      .run("2026-07-31 10:00:00.000", "601012", 14, "20260731095958");
+    dst.close();
+    await importBak(bak, dstPath, { mode: "merge" });
+
+    const check = openDb(dstPath);
+    const r = check.prepare("SELECT price, quote_ts FROM quote_snapshot WHERE code = '601012'").get() as any;
+    expect(r).toEqual({ price: 15, quote_ts: "20260731095958" });
+    check.close();
+  });
 });

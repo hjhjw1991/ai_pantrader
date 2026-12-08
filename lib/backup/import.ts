@@ -127,7 +127,10 @@ export async function importBak(
           changes[t.name] = { inserted: 0, updated: 0, skipped: 0 };
           continue;
         }
-        const cols = allCols.filter(c => !(t.omitCols ?? []).includes(c) && incCols.has(c));
+        const wanted = allCols.filter(c => !(t.omitCols ?? []).includes(c));
+        const cols = wanted.filter(c => incCols.has(c));
+        // 有列缺失时不能 INSERT OR REPLACE：它先删本地行再插，本地那几列（如已采到的 quote_ts）会被清成 NULL
+        const partial = cols.length < wanted.length;
         const colList = cols.join(", ");
         const on = t.pk.map(k => `main.${t.name}.${k} = inc.${t.name}.${k}`).join(" AND ");
 
@@ -186,8 +189,16 @@ export async function importBak(
         };
 
         if (o.mode === "merge") {
-          const verb = prefer === "local" ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
-          db.exec(`${verb} INTO main.${t.name} (${colList}) SELECT ${colList} FROM inc.${t.name}`);
+          if (prefer !== "local" && partial) {
+            // 冲突行只覆盖导入包里有的列，包里没有的列保留本地值
+            const set = cols.filter(c => !t.pk.includes(c)).map(c => `${c} = excluded.${c}`).join(", ");
+            const action = set ? `DO UPDATE SET ${set}` : "DO NOTHING";
+            db.exec(`INSERT INTO main.${t.name} (${colList}) SELECT ${colList} FROM inc.${t.name} WHERE true
+                     ON CONFLICT (${t.pk.join(", ")}) ${action}`);
+          } else {
+            const verb = prefer === "local" ? "INSERT OR IGNORE" : "INSERT OR REPLACE";
+            db.exec(`${verb} INTO main.${t.name} (${colList}) SELECT ${colList} FROM inc.${t.name}`);
+          }
         }
       }
     } finally {
