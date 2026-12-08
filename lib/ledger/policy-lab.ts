@@ -183,6 +183,7 @@ function mk(px: number, date: string, reason: ExitReason, entryPx: number, holdD
  * 只取看涨（买入/加仓/持有）：A 股没有常规做空渠道，看跌方向的"赚到"是
  * 账面数字不是可兑现的钱，把两边混在一个期望里会得出不能执行的结论。
  * holdFrom 的推导与 settleOne 完全一致，否则回测和台账量的不是同一段持仓。
+ * 注意 holdFrom 是持仓量程起点（MFE/MAE 用）；能离场的最早日是成交次日，见 scoreRule。
  */
 export function loadLongSamples(db: Db): ClosedSample[] {
   const rows = db.prepare(
@@ -408,15 +409,27 @@ export interface RuleScore {
   perSample: Array<{ sample: ClosedSample; exit: SimulatedExit }>;
 }
 
+/** 成交当日即期满：按当日收盘了结，持仓 1 天 */
+function atHorizonClose(db: Db, code: string, date: string, entryPx: number): SimulatedExit | null {
+  const c = adjBars(db, code, date, date)[0]?.c;
+  if (c == null || !(entryPx > 0)) return null;
+  return mk(c, date, "期满", entryPx, 1);
+}
+
 /** 对一批样本跑一条规则 */
 export function scoreRule(db: Db, samples: readonly ClosedSample[], rule: ExitRule): RuleScore {
   const perSample: RuleScore["perSample"] = [];
   const reasons: Record<ExitReason, number> = { 止盈: 0, 止损: 0, 移动止损: 0, 期满: 0, 时限: 0 };
   for (const s of samples) {
-    if (s.entryPx == null || s.holdFrom == null) continue;   // 未成交的没有仓位可重放
-    const bars = adjBars(db, s.code, s.holdFrom, s.horizonEnd);
-    if (bars.length === 0) continue;
-    const exit = simulateExit(bars, s.entryPx, rule);
+    if (s.entryPx == null || s.entryDate == null) continue;   // 未成交的没有仓位可重放
+    // 离场从成交次日起（T+1），与 settleOne 的 exitFrom 同一口径。
+    // 不能用 holdFrom：盘中成交时 holdFrom = 成交日，那是 MFE/MAE 的量程，不是能卖的日子
+    const exitFrom = tradingDayOffset(db, s.entryDate, 1);
+    const bars = exitFrom == null || exitFrom > s.horizonEnd ? [] : adjBars(db, s.code, exitFrom, s.horizonEnd);
+    // 期满日当天才成交：没有可执行的离场日，settleOne 按期满收盘记（规则无从生效）。
+    // 照搬它，否则这批样本被静默丢掉，各规则比的就不是同一批样本
+    const exit = bars.length > 0 ? simulateExit(bars, s.entryPx, rule)
+      : s.entryDate === s.horizonEnd ? atHorizonClose(db, s.code, s.horizonEnd, s.entryPx) : null;
     if (!exit) continue;
     reasons[exit.reason]++;
     perSample.push({ sample: s, exit });

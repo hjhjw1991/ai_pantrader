@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { Db } from "@/lib/db";
 import {
-  loadLongSamples, loadSampleBars, loocv, replayTrade, scorePolicy, simulateExit,
+  loadLongSamples, loadSampleBars, loocv, replayTrade, scorePolicy, scoreRule, simulateExit,
   type ExitRule, type SampleBars,
 } from "@/lib/ledger/policy-lab";
 import { recordPrediction } from "@/lib/ledger/record";
@@ -146,6 +146,57 @@ describe("ledger/policy-lab 入场重放", () => {
     expect(s.filled).toBe(0);
     expect(s.meanPct).toBe(0);
     expect(s.fillRate).toBe(0);
+  });
+});
+
+describe("ledger/policy-lab 规则重放 T+1", () => {
+  it("盘中成交当日跌破止损也不能止损 —— 与台账 settleOne 的 exitFrom 一致，最早次日离场", () => {
+    // 08-04 盘中 9.5 成交，当日最低 9.0 已破 3% 止损线 9.215；次日起最低 9.4 不破
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", o: 9.8, h: 10, l: 9.0, c: 9.4 },
+      { date: "2026-08-05", o: 9.5, h: 10.2, l: 9.4, c: 10.1 },
+      { date: "2026-08-06", c: 10.1 },
+      { date: "2026-08-07", c: 10.1 },
+      { date: "2026-08-10", c: 10.1 },
+      { date: "2026-08-11", c: 10.1 },
+    ]);
+    recordPrediction(db, mkPred({
+      id: "t1", ts: "2026-08-03T15:30:00+08:00", triggerPx: 9.5, stopPx: null, validUntil: "2026-08-10",
+    }));
+    db.prepare(
+      `INSERT INTO outcome (pred_id, verdict, actual_pct, attribution, settled_at, entry_px, entry_date)
+       VALUES ('t1', '中性', 6.3, 'test', '2026-08-12T00:00:00.000Z', 9.5, '2026-08-04')`
+    ).run();
+    const samples = loadLongSamples(db);
+    expect(samples).toHaveLength(1);
+    const r = scoreRule(db, samples, { takeProfitPct: null, stopPct: 3, trailPct: null });
+    expect(r.n).toBe(1);
+    expect(r.reasons.止损).toBe(0);
+    expect(r.perSample[0].exit.date).not.toBe("2026-08-04");
+  });
+});
+
+describe("ledger/policy-lab 规则重放 期满日成交", () => {
+  it("期满日当天才成交的样本不丢，按期满收盘记 —— 与 settleOne 同一批样本", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", o: 9.8, h: 10, l: 9.0, c: 9.4 },
+    ]);
+    recordPrediction(db, mkPred({
+      id: "e1", ts: "2026-08-03T15:30:00+08:00", triggerPx: 9.5, stopPx: null,
+      evalHorizon: 1, validUntil: "2026-08-04",
+    }));
+    db.prepare(
+      `INSERT INTO outcome (pred_id, verdict, actual_pct, attribution, settled_at, entry_px, entry_date)
+       VALUES ('e1', '中性', -1.05, 'test', '2026-08-05T00:00:00.000Z', 9.5, '2026-08-04')`
+    ).run();
+    const samples = loadLongSamples(db);
+    expect(samples[0].horizonEnd).toBe("2026-08-04");
+    const r = scoreRule(db, samples, { takeProfitPct: null, stopPct: 3, trailPct: null });
+    expect(r.n).toBe(1);
+    expect(r.perSample[0].exit).toMatchObject({ reason: "期满", date: "2026-08-04", holdDays: 1 });
+    expect(r.perSample[0].exit.pct).toBeCloseTo((9.4 / 9.5 - 1) * 100, 6);
   });
 });
 
