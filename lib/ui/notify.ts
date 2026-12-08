@@ -183,6 +183,13 @@ export function alertIdentity(a: { code: string; line: string; level?: string })
  * 以前键是"整个告警集合"且不含日期：某条告警恢复后过几天再破，集合与当初相同，
  * 唯一索引把这次通知静默吞掉了 —— 真破位收不到提醒。
  */
+/**
+ * 硬线告警的行动提示。止损按收盘价判（lib/execution/fill-rules.ts）：盘中破线是预警，
+ * 尾盘 14:57 仍在线下才执行 —— 在收盘集合竞价卖出。提示里不写清楚，人会在盘中第一次破线就割。
+ */
+export const HARD_LINE_HINT =
+  "持仓触及止损或灾难位。止损按收盘价判：尾盘 14:57 仍在线下就在收盘集合竞价卖出，纪律优先于当下的盘面感觉。";
+
 function notifyNewHardLines(db: Db, prevKeys: string, identities: string[]): boolean {
   const prevSet = new Set(prevKeys.split(",").filter(Boolean));
   const added = identities.filter(k => !prevSet.has(k));
@@ -190,7 +197,7 @@ function notifyNewHardLines(db: Db, prevKeys: string, identities: string[]): boo
   return pushNotification(db, {
     kind: "hard_line", severity: "critical",
     title: `硬线告警 ${identities.length} 条`,
-    body: `新增：${added.join(" / ")}。持仓触及止损或灾难位，纪律优先于当下的盘面感觉。`,
+    body: `新增：${added.join(" / ")}。${HARD_LINE_HINT}`,
     dedupeKey: `hardline:${shanghaiTs().slice(0, 10)}:${added.join(",")}`,
   });
 }
@@ -334,7 +341,7 @@ export function diffAndNotify(
       if (pushNotification(db, {
         kind: "hard_line", severity: "critical",
         title: `硬线告警 ${next.alertCount} 条`,
-        body: "持仓触及止损或灾难位，纪律优先于当下的盘面感觉。",
+        body: HARD_LINE_HINT,
         dedupeKey: `hardline:${day}:${next.alertCount}`,
       })) fired.push("hard_line");
     }
