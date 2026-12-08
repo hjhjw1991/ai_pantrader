@@ -89,3 +89,16 @@ describe("关闭旗的复位", () => {
     expect(drawerClosed(flag, drawerAt("/ledger"))).toBe(false);
   });
 });
+
+describe("drawerTabIndex", () => {
+  it("parses ?tab= into a clamped index", async () => {
+    const { drawerTabIndex } = await import("@/lib/ui/drawers");
+    expect(drawerTabIndex(undefined, 2)).toBe(0);
+    expect(drawerTabIndex("1", 2)).toBe(1);
+    expect(drawerTabIndex("5", 2)).toBe(1);
+    expect(drawerTabIndex("-3", 2)).toBe(0);
+    expect(drawerTabIndex("abc", 2)).toBe(0);
+    expect(drawerTabIndex(["1", "0"], 2)).toBe(1);
+    expect(drawerTabIndex("1.9", 2)).toBe(1);
+  });
+});

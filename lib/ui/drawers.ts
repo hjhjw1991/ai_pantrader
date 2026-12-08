@@ -52,3 +52,14 @@ export function drawerClosed(closedFlag: boolean, drawer: DrawerSlug | null): bo
 export function closedFlagAfterNav(closedFlag: boolean, drawer: DrawerSlug | null): boolean {
   return drawer ? false : closedFlag;
 }
+
+/**
+ * 抽屉页签的下标：`?tab=` 的原值 → 0..n-1。非法值、越界一律落回边界，不抛。
+ * 只渲染这一页（见 DrawerTabs）：没打开的页签不该跟着每次刷新在服务端重算。
+ */
+export function drawerTabIndex(raw: string | string[] | undefined, n: number): number {
+  const v = Array.isArray(raw) ? raw[0] : raw;
+  const k = Number(v ?? 0);
+  if (!Number.isFinite(k)) return 0;
+  return Math.min(n - 1, Math.max(0, Math.trunc(k)));
+}
