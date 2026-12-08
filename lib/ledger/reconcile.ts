@@ -1,4 +1,5 @@
 import { recordOutcomeRevision } from "@/lib/ledger/revision";
+import { entryFill, sellLimitFill } from "@/lib/execution/fill-rules";
 import type { Db } from "@/lib/db";
 import type { Action, ErrorType, Outcome, Phase, Prediction, Verdict } from "@/lib/contracts";
 import {
@@ -284,44 +285,34 @@ export function resolveEntry(
   // 突破只对买方向有意义；卖方向本来就是"最高价够到"的对称口径
   const breakout = dir !== "看跌" && p.entryType === "突破";
 
-  const row = db.prepare(
-    dir === "看跌"
-      ? `SELECT date, o, h FROM kline_daily
-         WHERE code = ? AND date > ? AND date <= ? AND h IS NOT NULL AND h >= ?
-         ORDER BY date LIMIT 1`
-      : breakout
-        ? `SELECT date, o, h FROM kline_daily
-           WHERE code = ? AND date > ? AND date <= ? AND h IS NOT NULL AND l IS NOT NULL
-             AND h >= ? AND ABS(h - l) > 1e-9
-           ORDER BY date LIMIT 1`
-        : `SELECT date, o, l FROM kline_daily
-           WHERE code = ? AND date > ? AND date <= ? AND l IS NOT NULL AND l <= ?
-           ORDER BY date LIMIT 1`
-  ).get(p.code, base, end, p.triggerPx) as { date: string; o: number | null } | undefined;
-
-  if (!row) {
-    /**
-     * 没找到够价的那根 K 线，有两种完全不同的原因，必须分开：
-     *   窗口内**有**行情但没到价 → 真的未触发，这是复盘要统计的结果
-     *   窗口内**没有**行情（停牌、数据缺口）→ 不知道到没到，不能判
-     *
-     * 混成一类会让停牌和数据缺口全部计入"未触发"，把触发率系统性地压低，
-     * 于是复盘会得出"买点定得太高"的结论，而真相是那几天根本没开盘。
-     * 按本文件抬头的硬规矩：拿不到真价就不结算。
-     */
-    const any = db.prepare(
-      `SELECT 1 FROM kline_daily WHERE code = ? AND date > ? AND date <= ?
-         AND h IS NOT NULL AND l IS NOT NULL LIMIT 1`
-    ).get(p.code, base, end);
-    if (!any) return null;
-    return { triggered: false, px: 0, date: end, atClose: false };
-  }
-  // 开盘价缺失（极少见的脏行）就退回用触发价，不猜
   // 到价判定用原始价：triggerPx 是决策时点按当时牌面给的原始价，o/h/l 也是原始价，
   // 两边同一口径才比得出"够没够到"。乘了因子再比，等于把买点按除权比例整体上移。
-  const open = row.o;
-  const raw = open == null ? p.triggerPx
-    : dir === "看跌" || breakout ? Math.max(open, p.triggerPx) : Math.min(open, p.triggerPx);
+  // 撮合规则全项目一份（lib/execution/fill-rules.ts），这里只负责取 K 线与换算复权。
+  const rows = db.prepare(
+    `SELECT date, o, h, l FROM kline_daily
+     WHERE code = ? AND date > ? AND date <= ? AND h IS NOT NULL AND l IS NOT NULL
+     ORDER BY date`
+  ).all(p.code, base, end) as Array<{ date: string; o: number | null; h: number; l: number }>;
+
+  /**
+   * 窗口内**没有**行情（停牌、数据缺口）→ 不知道到没到，不能判；
+   * 有行情但没到价 → 真的未触发，这是复盘要统计的结果。
+   *
+   * 混成一类会让停牌和数据缺口全部计入"未触发"，把触发率系统性地压低，
+   * 于是复盘会得出"买点定得太高"的结论，而真相是那几天根本没开盘。
+   * 按本文件抬头的硬规矩：拿不到真价就不结算。
+   */
+  if (rows.length === 0) return null;
+  let row: { date: string } | null = null;
+  let raw = 0;
+  for (const r of rows) {
+    // 开盘价缺失（极少见的脏行）就退回用触发价，不猜
+    const bar = { o: r.o ?? p.triggerPx, h: r.h, l: r.l };
+    const px = dir === "看跌" ? sellLimitFill(bar, p.triggerPx)
+      : entryFill(breakout ? "突破" : "低吸", bar, p.triggerPx).px;
+    if (px !== null) { row = r; raw = px; break; }
+  }
+  if (row === null) return { triggered: false, px: 0, date: end, atClose: false };
   /**
    * 但**成交价**必须换到后复权基准，与出场价同一个数轴。
    *

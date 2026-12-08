@@ -1,3 +1,4 @@
+import { entryFill, sellLimitFill } from "@/lib/execution/fill-rules";
 import type { Board, Constraints, DailyBar, DtRow, ZtRow } from "@/lib/contracts";
 import type { FillDecision, FillIntent, MarketState } from "@/lib/backtest/types";
 
@@ -178,22 +179,26 @@ export function evaluateFill(
 
   // 限价是否被触及。跳空到更有利的一侧时按开盘价成交
   let rawPx: number;
-  if (intent.side === "buy" && intent.entryType === "突破" && intent.limitPx !== null) {
+  if (intent.side === "buy") {
     /**
-     * 突破（触价单，打板 / 半路）：价格**涨到**触发价才买，跳空高开就按开盘价追进。
-     * 与影子盘（lib/shadow/settle.ts entryFill）、正式台账（lib/ledger/reconcile.ts resolveEntry）同一口径。
-     * 一字涨停全天封死，直接买不进；盘中摸到涨停的，下面的封板排队按封单额折成交概率 ——
-     * 这一层是回测独有的细化，影子盘与台账按"摸到即按涨停价成交"的简化模型算。
+     * 撮合规则全项目一份（lib/execution/fill-rules.ts entryFill），影子盘与台账走同一个函数。
+     * 突破（触价单）：涨到触发价才买，跳空高开按开盘价追进；一字涨停全天封死买不进。
+     * 盘中摸到涨停的，下面的封板排队按封单额折成交概率 —— 这一层是回测独有的细化。
+     * 没有挂单价（limitPx=null）= 开盘价市价买，按低吸口径 min(开盘, 开盘) 恒成交。
      */
-    if (bar.h < wantPx - 1e-9) return blocked("未触及限价", `最高 ${bar.h} < 突破价 ${wantPx}`);
-    if (Math.abs(bar.h - bar.l) < 1e-9) return blocked("涨停封板", `一字板（全天 ${bar.h}），触价单买不进`, 0);
-    rawPx = Math.max(wantPx, bar.o);
-  } else if (intent.side === "buy") {
-    if (bar.l > wantPx + 1e-9) return blocked("未触及限价", `最低 ${bar.l} > 限价 ${wantPx}`);
-    rawPx = Math.min(wantPx, bar.o);
+    const breakout = intent.entryType === "突破" && intent.limitPx !== null;
+    const f = entryFill(breakout ? "突破" : "低吸", bar, wantPx);
+    if (f.px === null) {
+      if (f.note !== null) return blocked("涨停封板", `一字板（全天 ${bar.h}），触价单买不进`, 0);
+      return breakout
+        ? blocked("未触及限价", `最高 ${bar.h} < 突破价 ${wantPx}`)
+        : blocked("未触及限价", `最低 ${bar.l} > 限价 ${wantPx}`);
+    }
+    rawPx = f.px;
   } else {
-    if (bar.h < wantPx - 1e-9) return blocked("未触及限价", `最高 ${bar.h} < 限价 ${wantPx}`);
-    rawPx = Math.max(wantPx, bar.o);
+    const px = sellLimitFill(bar, wantPx);
+    if (px === null) return blocked("未触及限价", `最高 ${bar.h} < 限价 ${wantPx}`);
+    rawPx = px;
   }
 
   // 封板排队：只有当成交价必须落在涨停价（买）/跌停价（卖）上时才排队。

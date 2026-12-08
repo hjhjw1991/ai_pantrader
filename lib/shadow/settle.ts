@@ -34,6 +34,7 @@
  *     tests/shadow/exit-slot.test.ts 留着一份冻结的旧实现做对拍
  */
 import type { DailyBar, EntryType } from "@/lib/contracts";
+import { entryFill } from "@/lib/execution/fill-rules";
 
 export interface ShadowPlan {
   triggerPx: number;
@@ -97,27 +98,10 @@ const EMPTY: Omit<ShadowSettlement, "status"> = {
 const r6 = (x: number): number => Math.round(x * 1e6) / 1e6;
 
 /**
- * 成交日（d1）一根日线上的进场撮合。影子盘、正式台账（lib/ledger/reconcile.ts resolveEntry）、
- * 回测撮合（lib/backtest/constraints.ts evaluateFill）三处同一口径，改一处要三处一起改。
- *
- * 突破的两条取舍（用户 2026-10-09 选定的简化模型）：
- *   - 一字涨停（最高 = 最低，全天一个价）记未触发：全天封死，触价单排不进去。
- *     触发价高于昨收，所以"一字且最高 ≥ 触发价"只可能是一字涨停，不会误伤一字跌停
- *   - 触发价就是涨停价（打板）时，盘中摸到涨停、哪怕随后封死，也算按涨停价成交 ——
- *     不模拟排队（封单厚薄、排没排到），排队风险忽略。回测那边有按封单额的成交概率，这里没有
- * px = null 表示没成交，note 说明为什么。
+ * 成交日（d1）一根日线上的进场撮合。规则全项目一份，见 lib/execution/fill-rules.ts；
+ * 这里转出是为了老的引用路径不断。
  */
-export function entryFill(
-  type: EntryType, d1: { o: number; h: number; l: number }, trigger: number,
-): { px: number | null; note: string | null } {
-  if (type === "突破") {
-    if (d1.h < trigger) return { px: null, note: null };
-    if (Math.abs(d1.h - d1.l) < 1e-9) return { px: null, note: "一字涨停，触价单买不进" };
-    return { px: Math.max(d1.o, trigger), note: null };
-  }
-  if (d1.l > trigger) return { px: null, note: null };
-  return { px: Math.min(d1.o, trigger), note: null };
-}
+export { entryFill } from "@/lib/execution/fill-rules";
 
 /** bars：基准日**之后**的日线，升序，原始价带复权因子 */
 export function settleShadow(plan: ShadowPlan, bars: DailyBar[], o: SettleOpts, exit?: ExitHook): ShadowSettlement {
