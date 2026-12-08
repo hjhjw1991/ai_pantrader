@@ -132,8 +132,9 @@ function cardNotify(db: Db): { notified: number; reason?: string; watch?: Intrad
    * 当成空，一次引擎报错就会清空盯守名单，那一整段盘中分钟线就永久没了。
    *
    * 落在 signalWatch 里而不是采集之前，是因为候选要拿这一轮刚写进去的快照算。
-   * 代价是新候选从下一轮才开始采（约 5 分钟），但新浪一次返回最近 240 根
-   * （约 5 个交易日），当天更早的分钟线会一并带回来，所以不会有洞。
+   * 盘中 job 里信号排在分钟线之前（见 jobs.ts intraday），所以新候选这一轮就会被采到；
+   * 即便漏了一轮也没关系：新浪一次返回最近 240 根（约 5 个交易日），
+   * 当天更早的分钟线会一并带回来，不会有洞。
    */
   let watch: IntradayWatchSync | undefined;
   let reason: string | undefined;

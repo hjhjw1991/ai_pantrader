@@ -306,21 +306,6 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
         onProgress === undefined ? undefined : p => onProgress({ phase: "snapshot", ...p }));
       stats.snapshotWritten = snap.written;
       stats.snapshotFailedBatches = snap.failedBatches;
-      const pool = watchPool(db, date);
-      // 各来源的数量进 stats：池子空的时候要能看出是"没自选"还是"今天没候选"，
-      // 否则"分钟线没采"这一个现象会同时指向三四种原因，查不出来
-      stats.minutePool = pool.codes.length;
-      stats.minutePoolWatch = pool.fromWatch;
-      stats.minutePoolHeld = pool.fromHeld;
-      stats.minutePoolIntraday = pool.fromIntraday;
-      stats.minutePoolPlan = pool.fromPlan;
-      stats.minutePoolTruncated = pool.truncated;
-      if (pool.codes.length) {
-        const min = await collectWatchMinute(db, clients.sina, pool.codes, 5);
-        stats.minuteWritten = min.written;
-        stats.minuteFailed = min.failed.length;
-        stats.minuteNoData = min.noData.length;
-      }
       /**
        * 板块涨幅榜。主线识别看的是"谁一直在榜上"，所以要留多个时点，
        * 但**不必每轮都留**：实测每 5 分钟一次会把东财打到限流 ——
@@ -344,18 +329,39 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
        * 采完就比一次信号。放在这里而不是另起一个 job：
        * 通知要的是"数据刚变，结论跟着变了没有"，而数据正好是这一步刚写进去的。
        * 另起 job 既要重算一遍，还会和这一轮之间隔出一个不必要的时间差。
+       *
+       * 顺序：快照 → 板块榜 → 信号 → 分钟线。信号只读快照与板块榜，不读分钟线；
+       * 以前排在分钟线后面，每轮白等 45–80 秒（120 只逐只拉）才出通知。
+       * 排到前面还有个顺带的好处：本轮新进盯守名单的票，下面的分钟线这一轮就能采到，
+       * 不用再等下一轮。
        */
       if (signalWatch !== undefined) {
         const w = await signalWatch(db);
         stats.notified = w.notified;
-        // 这一轮更新盯守名单的结果：下一轮池子里的"盘中候选"就是它。
-        // 与上面的 minutePool* 分开记 —— 那组是本轮实际采的，这组是本轮刚判的
+        // 这一轮更新盯守名单的结果：紧接着的分钟线池子里的"盘中候选"就是它。
+        // 与下面的 minutePool* 分开记 —— 这组是本轮刚判的，那组是本轮实际采的
         if (w.watch !== undefined) {
           stats.intradayWatchSeen = w.watch.seen;
           stats.intradayWatchEntered = w.watch.entered;
           stats.intradayWatchRevived = w.watch.revived;
           stats.intradayWatchDropped = w.watch.dropped;
         }
+      }
+      // 盯守名单刚被上面的信号更新过：本轮新进的候选这一轮就采分钟线
+      const pool = watchPool(db, date);
+      // 各来源的数量进 stats：池子空的时候要能看出是"没自选"还是"今天没候选"，
+      // 否则"分钟线没采"这一个现象会同时指向三四种原因，查不出来
+      stats.minutePool = pool.codes.length;
+      stats.minutePoolWatch = pool.fromWatch;
+      stats.minutePoolHeld = pool.fromHeld;
+      stats.minutePoolIntraday = pool.fromIntraday;
+      stats.minutePoolPlan = pool.fromPlan;
+      stats.minutePoolTruncated = pool.truncated;
+      if (pool.codes.length) {
+        const min = await collectWatchMinute(db, clients.sina, pool.codes, 5);
+        stats.minuteWritten = min.written;
+        stats.minuteFailed = min.failed.length;
+        stats.minuteNoData = min.noData.length;
       }
       break;
     }
