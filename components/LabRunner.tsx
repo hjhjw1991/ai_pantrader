@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useStickyState, stickyRef } from "@/components/sticky-state";
 import type { BacktestReport } from "@/lib/contracts/backtest";
 import { BacktestReportView } from "@/components/BacktestReportView";
 import { readNdjson } from "@/components/ndjson";
@@ -45,32 +45,33 @@ export function LabRunner({
     // 当前在用的排最前，它同时也是默认选中 —— 打开卡片直接点开始，跑的就是现在这套
     return [list.splice(i >= 0 ? i : 0, 1)[0], ...list];
   })();
-  const [sel, setSel] = useState(() => `${SNAP}${snaps[0].id}@${snaps[0].version}`);
-  const [from, setFrom] = useState(defaultRange.from);
-  const [to, setTo] = useState(defaultRange.to);
+  const [sel, setSel] = useStickyState("lab:sel", `${SNAP}${snaps[0].id}@${snaps[0].version}`);
+  const [from, setFrom] = useStickyState("lab:from", defaultRange.from);
+  const [to, setTo] = useStickyState("lab:to", defaultRange.to);
   // 初始资金没有默认值：它决定手数取整能不能成交、单票占比是多少。
   // 替用户假设账户规模会让成交笔数与占比全都偏。
-  const [cash, setCash] = useState("");
+  const [cash, setCash] = useStickyState("lab:cash", "");
   /** 临时参数原文：只对这一次回测生效，不写回 YAML */
-  const [ovText, setOvText] = useState("");
+  const [ovText, setOvText] = useStickyState("lab:ov", "");
   const ov = parseOverrides(ovText);
   const ovCount = ov.ok ? Object.keys(ov.overrides).length : 0;
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [report, setReport] = useState<BacktestReport | null>(null);
+  // 以下运行态跨卸载保留（components/sticky-state.ts）：切抽屉页签再切回来，进度与取消按钮还在
+  const [busy, setBusy] = useStickyState("lab:busy", false);
+  const [err, setErr] = useStickyState<string | null>("lab:err", null);
+  const [report, setReport] = useStickyState<BacktestReport | null>("lab:report", null);
   /** 服务端回执的"这次跑的是谁"。报告信封里只有 strategyId，分不出组合 */
-  const [label, setLabel] = useState<string | null>(null);
+  const [label, setLabel] = useStickyState<string | null>("lab:label", null);
   /** 报告存进存档之后，下面那张表要说的话（列表没取到时如实讲，不假装刷新过了） */
-  const [archNote, setArchNote] = useState<string | null>(null);
+  const [archNote, setArchNote] = useStickyState<string | null>("lab:archNote", null);
   /** 跑完让存档列表立刻重画 —— 与删档、扫描共用同一段刷新逻辑 */
   const { refresh: refreshArchive } = useArchiveRefresh();
   /** 回放进度。total=0 表示还没收到第一天 */
-  const [prog, setProg] = useState<{ done: number; total: number; date: string }>(
-    { done: 0, total: 0, date: "" }
+  const [prog, setProg] = useStickyState<{ done: number; total: number; date: string }>(
+    "lab:prog", { done: 0, total: 0, date: "" }
   );
-  const startedAt = useRef(0);
+  const startedAt = stickyRef("lab:startedAt", 0);
   // 取消靠中断请求：服务端收到 abort 就在下一个交易日之间停手，不会留下跑一半的报告
-  const abortRef = useRef<AbortController | null>(null);
+  const abortRef = stickyRef<AbortController | null>("lab:abort", null);
 
   const inputCls = "num bg-panel-2 border border-line-2 rounded-sm px-2 py-1 text-ink";
 

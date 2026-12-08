@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
+import { useStickyState, stickyRef } from "@/components/sticky-state";
 import type { SweepReport } from "@/lib/contracts/backtest";
 import { DateInput } from "@/components/DateInput";
 import { readNdjson } from "@/components/ndjson";
@@ -58,25 +59,26 @@ export function SweepRunner({
   defaultRange: { from: string; to: string };
   maxPoints: number;
 }) {
-  const [from, setFrom] = useState(defaultRange.from);
-  const [to, setTo] = useState(defaultRange.to);
-  const [cash, setCash] = useState("100000");
-  const [axes, setAxes] = useState<AxisDraft[]>([
+  // 表单与运行态跨卸载保留（components/sticky-state.ts）：切抽屉页签再切回来，进度与取消按钮还在
+  const [from, setFrom] = useStickyState("sweep:from", defaultRange.from);
+  const [to, setTo] = useStickyState("sweep:to", defaultRange.to);
+  const [cash, setCash] = useStickyState("sweep:cash", "100000");
+  const [axes, setAxes] = useStickyState<AxisDraft[]>("sweep:axes", [
     { path: paramPaths[0] ?? "", values: "" },
     { path: paramPaths[1] ?? "", values: "" },
   ]);
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<Msg>(null);
-  const [report, setReport] = useState<SweepReport | null>(null);
+  const [busy, setBusy] = useStickyState("sweep:busy", false);
+  const [msg, setMsg] = useStickyState<Msg>("sweep:msg", null);
+  const [report, setReport] = useStickyState<SweepReport | null>("sweep:report", null);
   /** 实测单点耗时（毫秒）。null = 还没测 */
-  const [perPointMs, setPerPointMs] = useState<number | null>(null);
+  const [perPointMs, setPerPointMs] = useStickyState<number | null>("sweep:perPointMs", null);
   /** 扫描进度：第几个点 / 该点第几个交易日 */
-  const [prog, setProg] = useState<{ point: number; points: number; day: number; days: number; date: string }>(
-    { point: 0, points: 0, day: 0, days: 0, date: "" }
+  const [prog, setProg] = useStickyState<{ point: number; points: number; day: number; days: number; date: string }>(
+    "sweep:prog", { point: 0, points: 0, day: 0, days: 0, date: "" }
   );
-  const startedAt = useRef(0);
+  const startedAt = stickyRef("sweep:startedAt", 0);
   // 取消靠中断请求：服务端在两个交易日之间停手，不会留下跑一半的热力图
-  const abortRef = useRef<AbortController | null>(null);
+  const abortRef = stickyRef<AbortController | null>("sweep:abort", null);
   /** 跑完让存档列表立刻重画 —— 与删档、单次回测共用同一段刷新逻辑 */
   const { refresh: refreshArchive } = useArchiveRefresh();
 
@@ -320,7 +322,7 @@ export function SweepRunner({
 
       <p className="text-ink-3 text-[11px]">
         扫描在服务端逐个交易日跑，随时可以取消；{maxPoints} 点上限仍在 —— 每点是一次完整回测。
-        刷新页面会丢掉进度条，但扫描还在服务端跑着（回来再点取消）。
+        切到别的页签再回来，进度与取消按钮还在；刷新或关闭页面会中断扫描。
         非法参数组合（越界值等）会在开跑**之前**整体拒绝，不会跑一半留下缺格的图。
       </p>
 
