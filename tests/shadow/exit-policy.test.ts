@@ -126,14 +126,19 @@ function mustExit(d: ExitDecision): { px: number; reason: string } {
   return d;
 }
 
-describe("跳空按开盘价成交，不按那条线", () => {
+describe("跳空与止损的成交价", () => {
   const prev = flat(0, 10);
 
-  it("向下跳空：成交在开盘价，比止损价更差", () => {
+  it("向下跳空、收盘仍在止损下：止损看收盘价，按收盘价出", () => {
     const st = newExitState(现行, 10, 9, null);
     const d = mustExit(stepExit(现行, st, box(1, 8.5, 8.8, 8.3, 8.6), 10, [prev]));
-    expect(d.px).toBe(8.5);   // 不是 9 —— 按线成交会把跳空低开的亏损记少
+    expect(d.px).toBe(8.6);
     expect(d.reason).toBe("止损");
+  });
+
+  it("盘中跌破止损、收盘收回来：不走", () => {
+    const st = newExitState(现行, 10, 9, null);
+    expect(stepExit(现行, st, box(1, 9.5, 9.6, 8.5, 9.2), 10, [prev]).走).toBe(false);
   });
 
   it("向上跳空：同样按开盘价，可能好于目标价", () => {
@@ -153,30 +158,43 @@ describe("移动止损", () => {
   it("没够到触发线之前，止损不抬", () => {
     const st = newExitState(pol, 100, null, null);
     过完一天(pol, st, box(1, 100, 104, 99, 103));   // 峰值 104 = +4% < 5%
-    expect(st.stopLvl).toBeNull();
+    expect(st.trail!.level).toBeNull();
   });
 
-  it("够到之后抬到 峰值×(1−回撤)，且只抬不降", () => {
+  it("够到之后抬到 峰值×(1−回撤)，且只抬不降；不并进固定止损线", () => {
     const st = newExitState(pol, 100, null, null);
     过完一天(pol, st, box(1, 100, 107, 99, 106));   // 峰值 107 ≥ +5%
-    expect(st.stopLvl).toBeCloseTo(107 * 0.97, 10);
-    const first = st.stopLvl!;
-    过完一天(pol, st, box(2, 105, 105.5, 100, 105)); // 没创新高 → 不动
-    expect(st.stopLvl).toBe(first);
+    expect(st.trail!.level).toBeCloseTo(107 * 0.97, 10);
+    expect(st.stopLvl).toBeNull();
+    const first = st.trail!.level!;
+    过完一天(pol, st, box(2, 105, 105.5, 104, 105)); // 没创新高 → 不动
+    expect(st.trail!.level).toBe(first);
     过完一天(pol, st, box(3, 105, 112, 104, 111));   // 新高 → 再抬
-    expect(st.stopLvl).toBeCloseTo(112 * 0.97, 10);
+    expect(st.trail!.level).toBeCloseTo(112 * 0.97, 10);
+  });
+
+  it("收盘连续两天在线下才走，按第二天收盘价出", () => {
+    const st = newExitState(pol, 100, null, null);
+    过完一天(pol, st, box(1, 100, 110, 99, 109));   // 线 106.7
+    const d1 = box(2, 108, 108, 105, 106);           // 第 1 天收在线下
+    expect(stepExit(pol, st, d1, 109, []).走).toBe(false);
+    过完一天(pol, st, d1);
+    const d2 = box(3, 106, 106.5, 104, 105);
+    const d = mustExit(stepExit(pol, st, d2, 106, []));
+    expect(d.reason).toBe("移动止损");
+    expect(d.px).toBe(105);
   });
 
   it("当天的峰值不参与当天的判定 —— 只能用昨天的", () => {
     const pol3: ExitPolicy = { ...现行, 到期: 10, 移动止损: { 起: 3, 回撤: 3 } };
     const path = [flat(0, 100), box(1, 100, 104, 100, 103)];
     const st = newExitState(pol3, 100, null, null);
-    expect(st.stopLvl).toBeNull();                       // 判定前还没有移动止损位
+    expect(st.trail!.level).toBeNull();                  // 判定前还没有移动止损位
     const d = stepExit(pol3, st, path[1], 100, [path[0]]);
     expect(d.走).toBe(false);
     过完一天(pol3, st, path[1]);
     expect(st.peak).toBe(104);
-    expect(st.stopLvl).toBeCloseTo(104 * 0.97, 10);
+    expect(st.trail!.level).toBeCloseTo(104 * 0.97, 10);
   });
 });
 
@@ -279,7 +297,7 @@ describe("一字跌停顺延与 settleShadow 一致", () => {
     {
       name: "期满日（第 5 天）一字跌停 → 次日开盘按期满走，不是次日收盘",
       bars: [bar("c", 0, 10, 10.2, 9.8, 10), bar("c", 1, 10, 10.1, 9.9, 10), bar("c", 2, 10, 10.1, 9.9, 10),
-        bar("c", 3, 10, 10.2, 9.9, 10.1), bar("c", 4, 9.9, 9.9, 9.9, 9.9), bar("c", 5, 9.6, 10.3, 9.5, 9.9)],
+        bar("c", 3, 10, 10.2, 9.9, 10.1), bar("c", 4, 9.09, 9.09, 9.09, 9.09), bar("c", 5, 9.6, 10.3, 9.5, 9.9)],
       stop: 9,
       want: { status: "已结算", reason: "期满", netPct: -4, exitDate: D(5) },
     },
@@ -293,7 +311,7 @@ describe("一字跌停顺延与 settleShadow 一致", () => {
     {
       name: "maxDefer 边界：最后可判定下标 = 到期−1+maxDefer，不多推一根",
       bars: [bar("c", 0, 10, 10.2, 9.8, 10), bar("c", 1, 10, 10.1, 9.9, 10), bar("c", 2, 10, 10.1, 9.9, 10),
-        bar("c", 3, 10, 10.2, 9.9, 10.1), bar("c", 4, 9.9, 9.9, 9.9, 9.9), bar("c", 5, 9.5, 9.5, 9.5, 9.5),
+        bar("c", 3, 10, 10.2, 9.9, 10.1), bar("c", 4, 9.09, 9.09, 9.09, 9.09), bar("c", 5, 8.18, 8.18, 8.18, 8.18),
         bar("c", 6, 9.4, 9.8, 9.3, 9.6)],
       stop: 9, maxDefer: 1,
       want: { status: "待定" },

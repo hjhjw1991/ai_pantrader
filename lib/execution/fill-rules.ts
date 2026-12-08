@@ -15,7 +15,8 @@
  *   止盈   盘中最高 ≥ 止盈价即成交，价 = 止盈价；开盘就越过 → 开盘价（比挂单更好）。
  *          止盈发生在盘中、止损判在收盘，同一天两者都满足时止盈在先
  *   移动止损 收盘价**连续两天** ≤ 移动止损线才离场，按第二天收盘价出。
- *          线 = 截至前一日的最高价 ×(1−回撤%)；当天的最高价收盘后才计入（不偷看）
+ *          线 = 截至前一日的最高价 ×(1−回撤%)；当天的最高价收盘后才计入（不偷看）。
+ *          峰值从成交价起算，成交日当天的最高价不计 —— 日线看不出冲高在成交之前还是之后
  *   持有期 从买入算：盘中成交日是第 1 天；收盘价成交（当天没有持仓时间）从次日算第 1 天
  *   一字跌停 当天本该离场也卖不出，顺延到跌停板打开的第一个交易日，按开盘价出
  *   手续费 台账不计（各阶段、各券商费率不同）；影子盘与回测的成本口径另见各自模块
@@ -58,11 +59,16 @@ export function sellLimitFill(bar: { o: number; h: number }, limit: number): num
 }
 
 /**
- * 一字跌停：全天一个价且收在昨收之下 —— 挂了卖单也成交不了。
- * 不按涨跌停幅度判：主板 10%、创业板 20%、ST 5%，而"全天一个价还在下跌"本身已经说明封死了。
+ * 一字跌停至少跌这么多（比例）。最窄的跌停带是 ST 的 5%，留一点四舍五入余量。
+ * 不按板块精确算跌停价：这里拿不到板块与 ST 标记，而"全天一个价且跌了 ≥4.5%"
+ * 在真实行情里只可能是封死的跌停；门槛挡掉的是数据里补出来的平盘行（o=h=l=c）。
  */
+export const LIMIT_DOWN_MIN_DROP = 0.045;
+
+/** 一字跌停：全天一个价、且比昨收跌了至少 LIMIT_DOWN_MIN_DROP —— 挂了卖单也成交不了 */
 export function isOneLimitDown(bar: Ohlc, prevClose: number): boolean {
-  return Math.abs(bar.h - bar.l) < ONE_PRICE_EPS && bar.c < prevClose;
+  return Math.abs(bar.h - bar.l) < ONE_PRICE_EPS && prevClose > 0
+    && bar.c <= prevClose * (1 - LIMIT_DOWN_MIN_DROP);
 }
 
 /** 收盘价破止损（止损按收盘价判） */
@@ -85,7 +91,7 @@ export const TRAIL_CONFIRM_DAYS = 2;
  * 移动止损的逐日状态。只依赖过去：当天的判定用截至昨天的峰值，当天最高价收盘后才计入。
  */
 export interface TrailState {
-  /** 截至昨天（含成交日）的最高价 */
+  /** 截至昨天的最高价（从成交价起算，不含成交日的盘中高点） */
   peak: number;
   /** 当前的移动止损线；还没激活（浮盈没到起始线）为 null */
   level: number | null;
@@ -100,7 +106,10 @@ export interface TrailRule {
   activatePct: number;
 }
 
-/** 成交日建状态。峰值从成交价起算，成交日当天的最高价在 trailAfterDay 里计入 */
+/**
+ * 成交日建状态。峰值从成交价起算；成交日当天的最高价不计（看不出在成交前还是后），
+ * 从成交次日起每天收盘后用 trailAfterDay 计入。
+ */
 export function newTrail(entryPx: number): TrailState {
   return { peak: entryPx, level: null, breachDays: 0 };
 }

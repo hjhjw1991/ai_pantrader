@@ -56,6 +56,15 @@ export interface ResolvedExit {
   legacyEquivalent: boolean;
 }
 
+/**
+ * 结算口径版本，并进 exit_slot 键。结算规则（lib/execution/fill-rules.ts）一改就换这个值：
+ * 旧口径结出来的行键对不上，staleExitVariants 把它们判为过期，统计在重结之前不算它们，
+ * `pnpm shadow:resettle --apply` 重结后恢复。
+ *
+ * 2026-12-09 收盘止损：止损看收盘价、同日目标在先、移动止损两日确认（之前的行不带这一段）。
+ */
+export const SETTLE_RULE = "结算:收盘止损";
+
 /** 变体实际用的离场器（没写的按 baseline 补齐）。槽名没注册 → 抛错：结算不能悄悄换成别的离场口径 */
 export function resolveExitSlot(slots: SlotConfig | null | undefined, reg: SlotRegistry = defaultSlotRegistry): ResolvedExit {
   const choice: SlotChoice = slots?.离场器 ?? BASELINE_CHOICE.离场器;
@@ -63,17 +72,18 @@ export function resolveExitSlot(slots: SlotConfig | null | undefined, reg: SlotR
   if (slot === undefined) throw new Error(`离场器未注册：${choice.用}`);
   return {
     slot, params: choice.参数 ?? {},
-    key: `离场器:${slot.name}@${slot.version}`,
+    key: `离场器:${slot.name}@${slot.version}|${SETTLE_RULE}`,
     legacyEquivalent: slot.name === BASELINE_EXIT_SLOT,
   };
 }
 
 /**
- * 结算行的有效口径。exit_slot 为 NULL 的是 029 之前落的旧结算 —— 只看计划止损 / 目标 / 期满，
- * 与"账户纪律（中和后）"逐笔等价，所以当成它。
+ * exit_slot 为 NULL 的行（029 之前落的旧结算）的有效口径 —— 只看计划止损 / 目标 / 期满，
+ * 与"账户纪律（中和后）"逐笔等价，但用的是**旧的**结算口径（盘中价止损），所以不带 SETTLE_RULE。
  */
 export function legacyExitKey(reg: SlotRegistry = defaultSlotRegistry): string {
-  return resolveExitSlot(null, reg).key;
+  const { slot } = resolveExitSlot(null, reg);
+  return `离场器:${slot.name}@${slot.version}`;
 }
 
 /**

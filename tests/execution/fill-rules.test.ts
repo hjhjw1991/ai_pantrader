@@ -36,6 +36,9 @@ describe("execution/fill-rules 离场", () => {
     expect(isOneLimitDown(b(9, 9, 9, 9), 10)).toBe(true);
     expect(isOneLimitDown(b(11, 11, 11, 11), 10)).toBe(false);
     expect(isOneLimitDown(b(9, 9.3, 9, 9.1), 10)).toBe(false);
+    // 全天一个价但只跌 1%：数据补出来的平盘行，不是封死的跌停
+    expect(isOneLimitDown(b(9.9, 9.9, 9.9, 9.9), 10)).toBe(false);
+    expect(isOneLimitDown(b(9.5, 9.5, 9.5, 9.5), 10)).toBe(true);   // ST 5%
   });
 });
 

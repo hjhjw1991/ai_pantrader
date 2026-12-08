@@ -3,8 +3,9 @@
  *
  *   - 次日一天内够到触发价才成交，价 = min(开盘, 触发价)
  *   - T+1：买入当天不能卖，止损 / 目标最早从第 2 天起判
- *   - 跳空开在止损下方 / 目标上方 → 按开盘价出（真实会发生的滑价）
- *   - 同一天止损和目标都碰到 → 按止损算（不知道盘中先后，取保守）
+ *   - 跳空开在目标上方 → 按开盘价出（比目标更好）
+ *   - 止损看收盘价：收盘 ≤ 止损价按收盘价出，盘中破位又收回来的不算
+ *   - 同一天目标与止损都满足 → 目标（盘中成交在收盘之前）
  *   - 都没碰到 → 第 H 天收盘出
  *   - 一字跌停卖不出 → 顺延到下一个能卖的交易日
  *   - 除权：之后的 K 线按复权因子换算到成交日的价格尺度
@@ -46,12 +47,27 @@ describe("settleShadow", () => {
     expect(r.exitDate).toBe(ds[1]);
   });
 
-  it("T+1：买入当天就跌破止损也卖不掉，次日开盘仍在止损下方 → 按次日开盘出", () => {
+  it("T+1：买入当天收盘就破止损也卖不掉，次日收盘仍在线下 → 按次日收盘出", () => {
     const bars = [b(0, 10, 10.1, 9.3, 9.4), b(1, 9.2, 9.6, 9.0, 9.5)];
     const r = settleShadow(P, bars, { horizon: 5, ...NOCOST });
     expect(r.exitReason).toBe("止损");
-    expect(r.exitPx).toBe(9.2);
+    expect(r.exitPx).toBe(9.5);
     expect(r.exitDate).toBe(ds[1]);
+  });
+
+  it("止损看收盘价：盘中跌破又收回止损线上方不算", () => {
+    const bars = [b(0, 10, 10.1, 9.9, 10), b(1, 9.8, 9.9, 9.0, 9.7), b(2, 9.7, 9.8, 9.6, 9.7),
+      b(3, 9.7, 9.8, 9.6, 9.7), b(4, 9.7, 9.8, 9.6, 9.8)];
+    const r = settleShadow(P, bars, { horizon: 5, ...NOCOST });
+    expect(r.exitReason).toBe("期满");
+    expect(r.exitPx).toBe(9.8);
+  });
+
+  it("跳空低开在止损下方、收盘仍在下方 → 按收盘价出，不按开盘价", () => {
+    const bars = [b(0, 10, 10.1, 9.9, 10), b(1, 9.0, 9.4, 8.8, 9.1)];
+    const r = settleShadow(P, bars, { horizon: 5, ...NOCOST });
+    expect(r.exitReason).toBe("止损");
+    expect(r.exitPx).toBe(9.1);
   });
 
   it("跳空高开在目标上方 → 按开盘价出（比目标更好）", () => {
@@ -61,11 +77,11 @@ describe("settleShadow", () => {
     expect(r.exitPx).toBe(11.5);
   });
 
-  it("同一天止损和目标都碰到 → 按止损（不知道盘中先后，取保守）", () => {
-    const bars = [b(0, 10, 10.2, 9.9, 10.1), b(1, 10.1, 11.2, 9.4, 10)];
+  it("同一天目标够到、收盘又破止损 → 按目标（盘中成交在收盘之前）", () => {
+    const bars = [b(0, 10, 10.2, 9.9, 10.1), b(1, 10.1, 11.2, 9.4, 9.4)];
     const r = settleShadow(P, bars, { horizon: 5, ...NOCOST });
-    expect(r.exitReason).toBe("止损");
-    expect(r.exitPx).toBe(9.5);
+    expect(r.exitReason).toBe("目标");
+    expect(r.exitPx).toBe(11);
   });
 
   it("一字跌停卖不出 → 顺延到下一个能卖的日子，按那天开盘出", () => {

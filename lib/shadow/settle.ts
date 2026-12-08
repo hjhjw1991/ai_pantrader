@@ -10,11 +10,10 @@
  *           突破（买入触价）：最高价 ≥ 触发价才成交，价 = max(开盘, 触发价)；一字涨停买不进 → 未触发
  *         决策晚于成交日 09:25 的不走到这里 —— 调用方（book.ts voidLateShadow）先判作废
  *   T+1：买入当天不能卖。止损 / 目标最早从第 2 天起判
- *   离场（第 2 天起逐日）：
- *     - 开盘就在止损下方 → 按开盘价（跳空低开，止损单成交在开盘）
- *     - 开盘就在目标上方 → 按开盘价（跳空高开，比目标更好）
- *     - 盘中同时碰到止损与目标 → 按止损（日线看不出先后，取保守）
- *     - 只碰到其一 → 按那个价
+ *   离场（第 2 天起逐日；口径 2026-12-09 统一，见 lib/execution/fill-rules.ts）：
+ *     - 目标：盘中最高够到 → 按目标价；开盘就在目标上方 → 按开盘价
+ *     - 止损：看收盘价，收盘 ≤ 止损价 → 按收盘价离场（盘中破位又收回来的不算）
+ *     - 同一天目标与止损都满足 → 目标（盘中成交在收盘之前）
  *     - 第 H 天收盘仍在场 → 按收盘价（期满）
  *   一字跌停：挂了卖单也成交不了，顺延到下一个不是一字跌停的交易日，按开盘价出
  *   除权：持有期内的 K 线按复权因子换算到成交日的价格尺度 —— 10 送 10 之后价格腰斩，
@@ -34,7 +33,7 @@
  *     tests/shadow/exit-slot.test.ts 留着一份冻结的旧实现做对拍
  */
 import type { DailyBar, EntryType } from "@/lib/contracts";
-import { entryFill } from "@/lib/execution/fill-rules";
+import { closeBreaksStop, entryFill, holdEndOffset, isOneLimitDown, takeProfitFill } from "@/lib/execution/fill-rules";
 
 export interface ShadowPlan {
   triggerPx: number;
@@ -124,7 +123,9 @@ export function settleShadow(plan: ShadowPlan, bars: DailyBar[], o: SettleOpts, 
   let hi = d1.h, lo = d1.l;
   let deferred: ExitReason | null = null;
   let note: string | null = null;
-  const lastIdx = o.horizon - 1 + (o.maxDefer ?? 10);
+  // 持有期从成交日算（成交日 = 第 1 天，见 fill-rules holdEndOffset），至少 T+1
+  const endIdx = holdEndOffset(o.horizon, false);
+  const lastIdx = endIdx + (o.maxDefer ?? 10);
 
   /**
    * 离场器状态。rem = 还在场的比例；sold = 已卖部分的 Σ 比例×价（成交日尺度）。
@@ -135,7 +136,7 @@ export function settleShadow(plan: ShadowPlan, bars: DailyBar[], o: SettleOpts, 
   let order = null as ExitOrder | null;
   const addNote = (t: string) => { note = note === null ? t : `${note}；${t}`; };
   const ask = (i: number) => {
-    if (exit === undefined || order !== null || deferred !== null || i >= o.horizon - 1) return;
+    if (exit === undefined || order !== null || deferred !== null || i >= endIdx) return;
     const d = exit(i, entry);
     if (d === null) return;
     const keep = Math.min(1, Math.max(0, d.keep));
@@ -165,14 +166,15 @@ export function settleShadow(plan: ShadowPlan, bars: DailyBar[], o: SettleOpts, 
     const b = bars[i];
     const bo = sc(b.o, b), bh = sc(b.h, b), bl = sc(b.l, b), bc = sc(b.c, b);
     const prevC = sc(bars[i - 1].c, bars[i - 1]);
-    const lockedDown = Math.abs(bh - bl) < 1e-9 && bc < prevC;
+    const bar = { o: bo, h: bh, l: bl, c: bc };
+    const lockedDown = isOneLimitDown(bar, prevC);
 
     if (lockedDown) {
       // 一字跌停：今天什么都卖不出去。记下"本该离场"的原因，明天开盘再走
       hi = Math.max(hi, bh); lo = Math.min(lo, bl);
       if (deferred === null) {
-        if (p.stopPx !== null && bl <= p.stopPx) deferred = "止损";
-        else if (i >= o.horizon - 1) deferred = "期满";
+        if (closeBreaksStop(bar, p.stopPx)) deferred = "止损";
+        else if (i >= endIdx) deferred = "期满";
         if (deferred !== null) addNote(`${b.date} 一字跌停卖不出，顺延`);
       }
       // 离场器已经下了单的，单子留着，下一个能卖的日子开盘执行；没下的照样收盘后问一次
@@ -194,18 +196,18 @@ export function settleShadow(plan: ShadowPlan, bars: DailyBar[], o: SettleOpts, 
       addNote(`离场器减仓至 ${Math.round(rem * 100)}%（${b.date} 开盘 ${r6(bo)}）：${ord.why}`);
     }
 
-    // 跳空：开盘价就越过了线，挂单在开盘成交
-    if (p.stopPx !== null && bo <= p.stopPx) return done(i, bo, "止损");
-    if (p.targetPx !== null && bo >= p.targetPx) return done(i, bo, "目标");
-
-    const stopHit = p.stopPx !== null && bl <= p.stopPx;
-    const tgtHit = p.targetPx !== null && bh >= p.targetPx;
-    // 止损当天只确知开盘价在止损之前出现过；当天的最高价可能在止损之后，不算进 MFE
-    if (stopHit) { lo = Math.min(lo, p.stopPx!); hi = Math.max(hi, bo); return done(i, p.stopPx!, "止损"); }
-    if (tgtHit) { hi = Math.max(hi, p.targetPx!); lo = Math.min(lo, bl); return done(i, p.targetPx!, "目标"); }
+    // 目标在盘中成交（开盘就越过 → 开盘价），先于收盘才判的止损
+    const tp = takeProfitFill(bar, p.targetPx);
+    if (tp !== null) {
+      if (tp === bo) return done(i, bo, "目标");
+      hi = Math.max(hi, tp); lo = Math.min(lo, bl);
+      return done(i, tp, "目标");
+    }
 
     hi = Math.max(hi, bh); lo = Math.min(lo, bl);
-    if (i === o.horizon - 1) return done(i, bc, "期满");
+    // 止损看收盘价：收盘 ≤ 止损价，按收盘价离场；盘中破位又收回来的不算
+    if (closeBreaksStop(bar, p.stopPx)) return done(i, bc, "止损");
+    if (i === endIdx) return done(i, bc, "期满");
     ask(i);
   }
   return { status: "待定", ...EMPTY, entryDate: d1.date, entryPx: r6(entry), note: note ?? "持有期还没走完" };

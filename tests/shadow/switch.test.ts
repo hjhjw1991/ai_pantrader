@@ -7,6 +7,10 @@ import {
   autoSwitchAllowed, switchStatus, incumbentOf, GRADUATION, bonferroniT, graduationBoard,
 } from "@/lib/shadow/switch";
 import { seedVariants, addVariant, retireVariant } from "@/lib/shadow/book";
+import { resolveExitSlot } from "@/lib/shadow/exit-slot";
+
+/** 当前结算口径下 baseline 离场器的键：造的样本要算数，就得落在当前口径上 */
+const CUR_EXIT = resolveExitSlot({}).key;
 import { writeSlotsInText, bumpPatch } from "@/lib/strategy/loader";
 import { validateStrategyYaml } from "@/lib/strategy/schema";
 import { canonicalJson } from "@/lib/backtest/hash";
@@ -64,8 +68,8 @@ function seedLive(db: TempDb["db"], variant: string, days: string[], mean: numbe
     `INSERT INTO shadow_pred (id, variant_id, source, base_date, decided_on, code, account, trigger_px, size, gear, strategy_id, slot_lock, created_at)
      VALUES (?, ?, 'live', ?, ?, ?, '卫星', 10, 0.1, '中性', 'default', ?, 'x')`);
   const o = db.prepare(
-    `INSERT INTO shadow_outcome (pred_id, status, entry_date, entry_px, exit_date, exit_px, exit_reason, net_pct, settled_at)
-     VALUES (?, '已结算', ?, 10, ?, 10, '期满', ?, 'x')`);
+    `INSERT INTO shadow_outcome (pred_id, status, entry_date, entry_px, exit_date, exit_px, exit_reason, net_pct, settled_at, exit_slot)
+     VALUES (?, '已结算', ?, 10, ?, 10, '期满', ?, 'x', '${CUR_EXIT}')`);
   // 抖动先去均值：让这批样本的日期序列均值精确等于 mean，
   // 否则"mean = 0.02"造出来的实际是 0.02 ± 一段抽样的日子偏移，用例就没法照着数字写断言
   const js = days.map(dayJitter);
@@ -207,8 +211,8 @@ describe("毕业判定", () => {
       `INSERT INTO shadow_pred (id, variant_id, source, base_date, decided_on, code, account, trigger_px, size, gear, strategy_id, slot_lock, created_at)
        VALUES (?, 'pricing', 'live', ?, ?, '600003', '卫星', 10, 0.1, '中性', 'default', ?, 'x')`).run(id, d, d, LOCK);
     t.db.prepare(
-      `INSERT INTO shadow_outcome (pred_id, status, entry_date, entry_px, exit_date, exit_px, exit_reason, net_pct, settled_at)
-       VALUES (?, '已结算', ?, 10, ?, 6, '止损', -40, 'x')`).run(id, d, d);
+      `INSERT INTO shadow_outcome (pred_id, status, entry_date, entry_px, exit_date, exit_px, exit_reason, net_pct, settled_at, exit_slot)
+       VALUES (?, '已结算', ?, 10, ?, 6, '止损', -40, 'x', '${CUR_EXIT}')`).run(id, d, d);
     const g = checkGraduation(t.db, "pricing", "baseline", defaultSlotRegistry.lock());
     expect(g.maxDrawdown!).toBeGreaterThan(GRADUATION.maxDrawdown);
     expect(g.incumbentMaxDrawdown!).toBeGreaterThan(g.maxDrawdown!);   // 在任者更深

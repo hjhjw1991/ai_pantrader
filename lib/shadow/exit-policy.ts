@@ -12,13 +12,18 @@
  *   所以这里只暴露一个按日推进的函数 `stepExit`，评测是把它循环调用，
  *   实盘是每天调用一次 —— **被调用的是同一段代码**。
  *
- * 纪律（与 settle.ts 保持一致的口径）：
+ * 纪律（与 settle.ts 保持一致的口径，规则本身见 lib/execution/fill-rules.ts）：
  *   T+1：成交当天不能卖，最早第 2 个交易日
- *   跳空：开盘就越线，挂单在开盘成交
- *   同日同时碰到止损与目标 → 算止损（日线看不出先后，取保守）
+ *   目标：盘中够到按目标价，开盘越过按开盘价
+ *   止损：看收盘价，收盘 ≤ 止损线按收盘价走；移动止损要连续两天收盘在线下
+ *   同日目标与止损都满足 → 目标（盘中成交在收盘之前）
  *   一字跌停：卖不出去。若当天本该离场，记下原因，顺延到下一个不是一字跌停的交易日**按开盘价**出
  *            （settleShadow 同一口径：不是"顺延后重新判一遍"，而是"昨天就该走、今天开盘走"）
  */
+import {
+  closeBreaksStop, isOneLimitDown, newTrail, takeProfitFill, trailAfterDay, trailExitToday, type TrailState,
+} from "@/lib/execution/fill-rules";
+
 /** 一根已经换算到成交日价格尺度的日线 */
 export interface PathBar { date: string; o: number; h: number; l: number; c: number; adjFactor: number }
 
@@ -43,7 +48,10 @@ export interface ExitPolicy {
    * 置 true 且 硬止损 为 null = 完全不止损。
    */
   不用计划止损?: boolean;
-  /** 移动止损：浮盈先达到 `起`%，之后把止损抬到「峰值 ×(1−回撤%)」 */
+  /**
+   * 移动止损：浮盈先达到 `起`%，之后止损线 =「峰值 ×(1−回撤%)」，只升不降；
+   * 收盘价连续两天 ≤ 线才走，按第二天收盘价出（fill-rules TRAIL_CONFIRM_DAYS）
+   */
   移动止损: { 起: number; 回撤: number } | null;
   /** 收盘跌破 N 日线即走。需要成交日之前的 K 线才算得出来，不足则跳过该条 */
   破均线: number | null;
@@ -59,7 +67,10 @@ export const 现行: ExitPolicy = {
 export interface ExitState {
   entry: number;
   peak: number;
+  /** 固定止损线（收盘判）。移动止损单独走 trail，不再并进这条线 —— 两者的确认天数不同 */
   stopLvl: number | null;
+  /** 移动止损状态（收盘连续两天在线下才走）；没配移动止损为 null */
+  trail: TrailState | null;
   targetPx: number | null;
   /**
    * 含当日在内的持有交易日数：成交日 = 1，第二个交易日 = 2。
@@ -88,16 +99,17 @@ export function newExitState(p: ExitPolicy, entryPx: number, planStopPx: number 
     : p.不用计划止损 === true ? null : planStopPx;
   return {
     entry: entryPx,
-    // 峰值从**成交日的盘中高点**起算：入场当天冲高过的部分也算出过浮盈
+    // 峰值从成交价起算：成交日的盘中高点不计（日线看不出冲高在成交前还是后），见 fill-rules
     peak: entryPx,
     stopLvl: stopAbs,
+    trail: p.移动止损 === null ? null : newTrail(entryPx),
     targetPx: p.目标 === null ? planTargetPx : entryPx * (1 + p.目标 / 100),
     held: 1,
     deferred: null,
   };
 }
 
-export type ExitReason = "止损" | "目标" | "破均线" | "时间止损" | "期满";
+export type ExitReason = "止损" | "移动止损" | "目标" | "破均线" | "时间止损" | "期满";
 
 export type ExitDecision =
   | { 走: false }
@@ -114,31 +126,29 @@ export type ExitDecision =
  *   调用方（decideToday / simulateExit）都是判定完今天之后才把今天 push 进去。
  *   破均线因此取的是"今日收盘 vs 截至昨日的 N 日均线"。
  */
-export function stepExit(p: ExitPolicy, st: ExitState, today: PathBar, prevC: number, barsSoFar: readonly PathBar[]): ExitDecision {
+export function stepExit(
+  p: ExitPolicy, st: ExitState, today: PathBar, prevC: number, barsSoFar: readonly PathBar[],
+  intraday = false,
+): ExitDecision {
   const { stopLvl, targetPx } = st;
 
   // 一字跌停：挂了卖单也成交不了。今天本该走的话记下原因，下一个能卖的日子开盘出
-  if (Math.abs(today.h - today.l) < 1e-9 && today.c < prevC) {
+  if (!intraday && isOneLimitDown(today, prevC)) {
     if (st.deferred === null) st.deferred = wouldExitOnLockedDay(p, st, today, barsSoFar);
     return { 走: false };
   }
   if (st.deferred !== null) return { 走: true, px: today.o, reason: st.deferred };
 
   /**
-   * 跳空：开盘就在线的另一侧，实际成交在**开盘价**，不是那条线。
-   *
-   * 往下跳空卖在开盘 —— 比止损价更差；往上跳空也卖在开盘 —— 比目标价更好。
-   * 按"线"成交是最省事的写法，但它是**系统性偏乐观**的：把跳空低开的亏损记少了，
-   * 而"要不要更早离场"这类命题恰恰容易被这点乐观喂出假答案。
-   * （第一版就写成返回 stopLvl，自检 4637 笔里错 1125 笔，全在这一种情况上。）
+   * 目标在盘中成交：开盘就越过 → 开盘价（比目标更好），盘中够到 → 目标价。
+   * 止损与移动止损看收盘价（口径见 lib/execution/fill-rules.ts），所以同一天目标在先。
    */
-  if (stopLvl !== null && today.o <= stopLvl) return { 走: true, px: today.o, reason: "止损" };
-  if (targetPx !== null && today.o >= targetPx) return { 走: true, px: today.o, reason: "目标" };
-
-  const stopHit = stopLvl !== null && today.l <= stopLvl;
-  const tgtHit = targetPx !== null && today.h >= targetPx;
-  if (stopHit) return { 走: true, px: stopLvl, reason: "止损" };
-  if (tgtHit) return { 走: true, px: targetPx, reason: "目标" };
+  const tp = takeProfitFill(today, targetPx);
+  if (tp !== null) return { 走: true, px: tp, reason: "目标" };
+  // 盘中（今天还没收盘）：收盘类规则一律不判，收盘价还在动
+  if (intraday) return { 走: false };
+  if (closeBreaksStop(today, stopLvl)) return { 走: true, px: today.c, reason: "止损" };
+  if (st.trail !== null && trailExitToday(st.trail, today)) return { 走: true, px: today.c, reason: "移动止损" };
 
   const pnl = st.entry > 0 ? (today.c / st.entry - 1) * 100 : 0;
 
@@ -163,7 +173,8 @@ export function stepExit(p: ExitPolicy, st: ExitState, today: PathBar, prevC: nu
  * 默认政策下它们为 null，不影响与结算的逐笔一致。
  */
 function wouldExitOnLockedDay(p: ExitPolicy, st: ExitState, today: PathBar, barsSoFar: readonly PathBar[]): ExitReason | null {
-  if (st.stopLvl !== null && today.l <= st.stopLvl) return "止损";
+  if (closeBreaksStop(today, st.stopLvl)) return "止损";
+  if (st.trail !== null && trailExitToday(st.trail, today)) return "移动止损";
   if (p.破均线 !== null) {
     const n = p.破均线;
     if (barsSoFar.length >= n) {
@@ -177,16 +188,12 @@ function wouldExitOnLockedDay(p: ExitPolicy, st: ExitState, today: PathBar, bars
   return null;
 }
 
-/** 一天结束后更新状态：抬峰值、按峰值重算移动止损。必须在 stepExit 判定之后调用，不改 held */
+/** 一天结束后更新状态：记移动止损的连续天数、抬峰值与线。必须在 stepExit 判定之后调用，不改 held */
 export function advanceExit(p: ExitPolicy, st: ExitState, today: PathBar): void {
   if (today.h > st.peak) st.peak = today.h;
   const t = p.移动止损;
-  if (t !== null && st.entry > 0) {
-    const gain = (st.peak / st.entry - 1) * 100;
-    if (gain >= t.起) {
-      const lvl = st.peak * (1 - t.回撤 / 100);
-      st.stopLvl = st.stopLvl === null ? lvl : Math.max(st.stopLvl, lvl);
-    }
+  if (t !== null && st.trail !== null) {
+    trailAfterDay(st.trail, today, { drawdownPct: t.回撤, activatePct: t.起 }, st.entry);
   }
 }
 
@@ -233,8 +240,8 @@ export interface TodayDecision {
  * "按优化出来的参数上线"要求上线跑的就是被优化的那套。
  *
  * @param 盘中 true 表示今天还没收盘：此刻最高价/收盘价都还在动，
- *   收盘类规则（破均线、时间止损、期满）在盘中判等于拿半根 K 线当定稿。
- *   只留盘中止损/目标这两条价格线 —— 它们是"价格到了就走"，不需要当天收完。
+ *   收盘类规则（止损、移动止损、破均线、时间止损、期满）在盘中判等于拿半根 K 线当定稿。
+ *   今天只留目标这条盘中成交的价格线；之前已收盘的日子照常全判。
  */
 export function decideToday(p: ExitPolicy, o: SimOpts & { 盘中?: boolean }): TodayDecision {
   const path = o.path;
@@ -251,7 +258,8 @@ export function decideToday(p: ExitPolicy, o: SimOpts & { 盘中?: boolean }): T
   for (let i = 1; i < path.length; i++) {
     st.held = i + 1;
     const b = path[i];
-    const d = stepExit(pol, st, b, path[i - 1].c, seen);
+    // 盘中模式下最后一根是还没收完的今天：只判盘中成交的目标，收盘类规则留给收盘后
+    const d = stepExit(pol, st, b, path[i - 1].c, seen, o.盘中 === true && i === path.length - 1);
     seen.push(b);
     if (d.走) return { 走: true, onDate: b.date, px: d.px, reason: d.reason, held: st.held, skipped };
     advanceExit(pol, st, b);

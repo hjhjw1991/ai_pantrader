@@ -1,8 +1,10 @@
 /**
  * 影子盘跑离场器（用户 2026-10-09 选定）。
  *
- *   - baseline 对拍：账户纪律中和后不出手，结算与冻结的旧实现（25d8993）逐字段一致 ——
- *     手写分支 + 随机路径两套，钩子是**真的调了账户纪律槽**，不是短路
+ *   - baseline 对拍：账户纪律中和后不出手，给钩子与不给钩子的结算逐字段一致 ——
+ *     手写分支 + 随机路径两套，钩子是**真的调了账户纪律槽**，不是短路。
+ *     不设止损 / 目标的路径还与冻结的旧实现（25d8993）对拍：2026-12-09 统一离场口径
+ *     只改了止损 / 目标的判法，入场、期满、一字跌停顺延、除权换算必须一笔不变
  *   - 游资纪律：炸板未封 / 破 MA5 在 baseline 拿到期满的地方次日开盘走
  *   - r-exit-hard（只换离场器）在库里结出与 baseline 不同的结果，exit_slot 落表
  *   - 减仓：按卖出比例加权平均离场价；一笔只减一次
@@ -13,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DailyBar, EntryType, ExitSlot, SecurityRow } from "@/lib/contracts";
 import { settleShadow, type ShadowPlan } from "@/lib/shadow/settle";
-import { resolveExitSlot, slotExitHook, memoryView, legacyExitKey, type ResolvedExit } from "@/lib/shadow/exit-slot";
+import { SETTLE_RULE, resolveExitSlot, slotExitHook, memoryView, legacyExitKey, type ResolvedExit } from "@/lib/shadow/exit-slot";
 import { settleShadowPending, runShadowDay, seedVariants, addVariant, staleExitVariants, resettleShadow } from "@/lib/shadow/book";
 import { loadTrades } from "@/lib/shadow/report";
 import { settleShadowLegacy } from "./fixtures/settle-legacy";
@@ -57,15 +59,16 @@ function run(exit: ResolvedExit | null, plan: ShadowPlan, prior: DailyBar[], pat
 
 /* ------------------------------- baseline 对拍 ------------------------------- */
 
-describe("baseline 对拍：账户纪律中和后不出手，与旧结算逐字段一致", () => {
+describe("baseline 对拍：账户纪律中和后不出手，与不给钩子的结算逐字段一致", () => {
   const prior = flat(0, 30, 10);
   const P = (over: Partial<ShadowPlan> = {}): ShadowPlan => ({ triggerPx: 10, stopPx: 9.5, targetPx: 11, ...over });
   const cases: Array<{ name: string; plan: ShadowPlan; path: DailyBar[]; o?: Record<string, unknown> }> = [
-    { name: "盘中止损", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10, 10.1, 9.4, 9.6]]) },
+    { name: "收盘止损", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10, 10.1, 9.4, 9.45]]) },
+    { name: "盘中破止损收回不算", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10, 10.1, 9.4, 9.6]]) },
     { name: "盘中目标", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10.2, 11.3, 10.1, 11]]) },
     { name: "跳空低开穿止损", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [9.2, 9.3, 9.0, 9.1]]) },
     { name: "跳空高开越目标", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [11.5, 11.8, 11.3, 11.6]]) },
-    { name: "同日两线都碰按止损", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10.1, 11.2, 9.3, 10]]) },
+    { name: "同日目标在先", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10.1, 11.2, 9.3, 9.4]]) },
     { name: "期满", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [10.1, 10.3, 9.8, 10.2], [10.2, 10.4, 10, 10.3], [10.3, 10.5, 10.1, 10.4], [10.4, 10.6, 10.2, 10.5]]) },
     { name: "一字跌停顺延止损", plan: P(), path: mk(30, [[10, 10.2, 9.9, 10.1], [9.09, 9.09, 9.09, 9.09], [8.9, 9.2, 8.8, 9]]) },
     { name: "期满日一字跌停次日开盘走", plan: P({ stopPx: 5 }), path: mk(30, [[10, 10.2, 9.9, 10], [10, 10.1, 9.9, 10], [10, 10.1, 9.9, 10], [10, 10.1, 9.9, 10], [9, 9, 9, 9], [8.5, 8.8, 8.3, 8.6]]) },
@@ -82,16 +85,18 @@ describe("baseline 对拍：账户纪律中和后不出手，与旧结算逐字�
 
   for (const c of cases) {
     it(c.name, () => {
-      const legacy = settleShadowLegacy(c.plan, c.path, { ...OPTS, ...(c.o ?? {}) });
-      expect(run(null, c.plan, prior, c.path, c.o)).toEqual(legacy);
-      expect(run(ACCOUNT_EXIT, c.plan, prior, c.path, c.o)).toEqual(legacy);
+      const base = run(null, c.plan, prior, c.path, c.o);
+      expect(run(ACCOUNT_EXIT, c.plan, prior, c.path, c.o)).toEqual(base);
+      if (c.plan.stopPx === null && c.plan.targetPx === null) {
+        expect(base).toEqual(settleShadowLegacy(c.plan, c.path, { ...OPTS, ...(c.o ?? {}) }));
+      }
     });
   }
 
-  it("随机路径 600 条：不给钩子、给账户纪律钩子，都与旧结算逐字段一致", () => {
+  it("随机路径 600 条：给账户纪律钩子与不给逐字段一致；无止损无目标的还与旧结算一致", () => {
     let seed = 20261009;
     const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-    let settled = 0;
+    let settled = 0, legacyChecked = 0;
     for (let n = 0; n < 600; n++) {
       const pre: DailyBar[] = [];
       let c = 10;
@@ -114,18 +119,24 @@ describe("baseline 对拍：账户纪律中和后不出手，与旧结算逐字�
         stopPx: rnd() < 0.2 ? null : +(trig * (0.88 + rnd() * 0.08)).toFixed(2),
         targetPx: rnd() < 0.5 ? null : +(trig * (1.04 + rnd() * 0.08)).toFixed(2),
       };
-      const legacy = settleShadowLegacy(plan, path, OPTS);
-      expect(run(null, plan, pre, path)).toEqual(legacy);
-      expect(run(ACCOUNT_EXIT, plan, pre, path)).toEqual(legacy);
-      if (legacy.status === "已结算") settled++;
+      const base = run(null, plan, pre, path);
+      expect(run(ACCOUNT_EXIT, plan, pre, path)).toEqual(base);
+      if (plan.stopPx === null && plan.targetPx === null) {
+        expect(base).toEqual(settleShadowLegacy(plan, path, OPTS));
+        legacyChecked++;
+      }
+      if (base.status === "已结算") settled++;
     }
     expect(settled).toBeGreaterThan(150);   // 样本里真有足够多走完全程的
+    expect(legacyChecked).toBeGreaterThan(30);
   });
 
   it("账户纪律被认作与旧结算等价（结算侧直接不问）；游资纪律 / 路径纪律不是", () => {
     expect(ACCOUNT_EXIT.legacyEquivalent).toBe(true);
-    expect(ACCOUNT_EXIT.key).toBe("离场器:账户纪律@1.0.0");
-    expect(legacyExitKey()).toBe(ACCOUNT_EXIT.key);
+    expect(ACCOUNT_EXIT.key).toBe(`离场器:账户纪律@1.0.0|${SETTLE_RULE}`);
+    // NULL（029 之前）的行是旧结算口径（盘中价止损）结的：同一个离场器，口径不同
+    expect(legacyExitKey()).toBe("离场器:账户纪律@1.0.0");
+    expect(legacyExitKey()).not.toBe(ACCOUNT_EXIT.key);
     expect(hmExit({}).legacyEquivalent).toBe(false);
     expect(resolveExitSlot({ 离场器: { 用: "路径纪律" } }).legacyEquivalent).toBe(false);
     expect(() => resolveExitSlot({ 离场器: { 用: "不存在" } })).toThrow(/离场器未注册/);
@@ -302,8 +313,8 @@ describe("库里的结算", () => {
     writeMa5Path();
     expect(settleShadowPending(t.db, DATES[40])).toMatchObject({ settled: 2, failed: 0 });
     const o = outcomes();
-    expect(o["baseline"]).toMatchObject({ exit_reason: "期满", exit_date: DATES[34], exit_slot: "离场器:账户纪律@1.0.0" });
-    expect(o["r-exit-hard"]).toMatchObject({ exit_reason: "离场器", exit_date: DATES[32], exit_px: 10.05, exit_slot: "离场器:游资纪律@1.0.0" });
+    expect(o["baseline"]).toMatchObject({ exit_reason: "期满", exit_date: DATES[34], exit_slot: `离场器:账户纪律@1.0.0|${SETTLE_RULE}` });
+    expect(o["r-exit-hard"]).toMatchObject({ exit_reason: "离场器", exit_date: DATES[32], exit_px: 10.05, exit_slot: `离场器:游资纪律@1.0.0|${SETTLE_RULE}` });
     expect(o["r-exit-hard"].entry_px).toBe(o["baseline"].entry_px);
   });
 
@@ -329,9 +340,7 @@ describe("库里的结算", () => {
       `UPDATE shadow_outcome SET exit_date = ?, exit_px = ?, exit_reason = ?, gross_pct = ?, net_pct = ?, mfe_pct = ?, mae_pct = ?, note = NULL, exit_slot = NULL
         WHERE pred_id IN (SELECT id FROM shadow_pred WHERE variant_id = 'r-exit-hard' AND code = ?)`
     ).run(b.exit_date, b.exit_px, b.exit_reason, b.gross_pct, b.net_pct, b.mfe_pct, b.mae_pct, CODE);
-    t.db.prepare("UPDATE shadow_outcome SET exit_slot = NULL WHERE pred_id IN (SELECT id FROM shadow_pred WHERE variant_id = 'baseline')").run();
-
-    // 旧口径的 baseline 行（NULL）仍算数；r-exit-hard 的旧行过期，统计里当没结
+    // baseline 行是当前口径结的，仍算数；r-exit-hard 的旧行过期，统计里当没结
     expect(staleExitVariants(t.db)).toEqual(["r-exit-hard"]);
     expect(loadTrades(t.db, "baseline", "live").filter(x => x.status === "已结算")).toHaveLength(1);
     expect(loadTrades(t.db, "r-exit-hard", "live").filter(x => x.status === "已结算")).toHaveLength(0);
@@ -342,7 +351,7 @@ describe("库里的结算", () => {
     expect(r1).toMatchObject({ removed: 1, settled: 1, failed: 0 });
     const strip = (rs: any[]) => rs.map(({ settled_at: _s, ...x }) => x);
     const after1 = strip(t.db.prepare("SELECT * FROM shadow_outcome ORDER BY pred_id").all() as any[]);
-    expect(outcomes()["r-exit-hard"]).toMatchObject({ exit_reason: "离场器", exit_slot: "离场器:游资纪律@1.0.0" });
+    expect(outcomes()["r-exit-hard"]).toMatchObject({ exit_reason: "离场器", exit_slot: `离场器:游资纪律@1.0.0|${SETTLE_RULE}` });
     expect(staleExitVariants(t.db)).toEqual([]);
     expect(loadTrades(t.db, "r-exit-hard", "live").filter(x => x.status === "已结算")).toHaveLength(1);
 
@@ -353,6 +362,22 @@ describe("库里的结算", () => {
     // 作废行与 baseline 行没被碰过
     expect((t.db.prepare("SELECT status FROM shadow_outcome WHERE pred_id LIKE '%600002'").get() as any).status).toBe("作废");
     expect(t.db.prepare("SELECT * FROM shadow_outcome WHERE pred_id LIKE '%:baseline:%'").all()).toEqual(baseBefore);
+  });
+
+  it("结算口径升版：旧口径（exit_slot 为 NULL 或不带口径版本）的 baseline 行判过期，重结后对上", () => {
+    register();
+    record(["baseline"], 29, [buy(CODE)]);
+    writeMa5Path();
+    settleShadowPending(t.db, DATES[40]);
+    expect(staleExitVariants(t.db)).toEqual([]);
+    t.db.prepare("UPDATE shadow_outcome SET exit_slot = NULL").run();
+    expect(staleExitVariants(t.db)).toContain("baseline");
+    expect(loadTrades(t.db, "baseline", "live").filter(x => x.status === "已结算")).toHaveLength(0);
+    t.db.prepare("UPDATE shadow_outcome SET exit_slot = '离场器:账户纪律@1.0.0'").run();
+    expect(staleExitVariants(t.db)).toContain("baseline");
+    resettleShadow(t.db, DATES[40], staleExitVariants(t.db));
+    expect(staleExitVariants(t.db)).toEqual([]);
+    expect(loadTrades(t.db, "baseline", "live").filter(x => x.status === "已结算")).toHaveLength(1);
   });
 
   it("耗时：300 笔走游资纪律的结算（另跑同样 300 笔 baseline 做对照）", () => {
