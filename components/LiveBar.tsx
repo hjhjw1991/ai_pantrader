@@ -8,12 +8,13 @@ import { shanghaiDay, shanghaiTs } from "@/lib/data/clock";
 import { intradayIntervalMin } from "@/lib/data/schedule";
 import { useCollectScan, CollectProgress } from "@/components/CollectScan";
 import { dedupeMerge, liveCap, olderCursor } from "@/lib/ui/notice-list";
+import { createRefreshCoalescer, type RefreshCoalescer } from "@/lib/ui/refresh-coalescer";
 
 /**
- * 实时条：1 分钟自动刷新 + SSE 推送 + 桌面通知 + 立即采集按钮。
+ * 实时条：合并软刷新 + SSE 推送 + 桌面通知 + 立即采集按钮。
  *
  * 三个节奏是**故意不同**的，别合并：
- *   页面刷新   1 分钟   看数字用，便宜
+ *   页面刷新   SSE 连着时由 data/notify 驱动（合并成一次），5 分钟兜底；SSE 断了退回 1 分钟
  *   采集轮次   5 分钟   一轮全市场约 45 秒，1 分钟一轮只剩 15 秒余量，一次抖动就叠着跑
  *   SSE 轮询   3 秒     只在真有变化时推，静默期开销是一条 SELECT MAX(ts)
  *
@@ -23,6 +24,13 @@ import { dedupeMerge, liveCap, olderCursor } from "@/lib/ui/notice-list";
  */
 
 const REFRESH_MS = 60_000;
+/**
+ * SSE 连着时，新数据与新通知都会推过来，定时刷新只剩兜底作用（相对时间文案、漏推）。
+ * 每分钟整页重算一次纯属白算 —— 在真实库上那是 0.35–2.5 秒的服务端渲染。
+ */
+const REFRESH_LIVE_MS = 5 * 60_000;
+/** 同一个 SSE 轮询里常常 data + 几条 notify 一起到，合并成一次刷新 */
+const COALESCE_MS = 1_500;
 /** 采集节奏取自时刻表，不手打 —— 时刻表改了这行字必须跟着改 */
 const SCAN_MIN = intradayIntervalMin();
 
@@ -71,11 +79,30 @@ export function LiveBar() {
    */
   const revealedRef = useRef(PAGE_SIZE);
 
-  // ── 1 分钟软刷新 ──
+  // ── 合并刷新：所有自动触发源都走这里，不直接调 router.refresh() ──
+  const coalescerRef = useRef<RefreshCoalescer | null>(null);
   useEffect(() => {
-    const t = setInterval(() => router.refresh(), REFRESH_MS);
-    return () => clearInterval(t);
+    const c = createRefreshCoalescer({
+      refresh: () => router.refresh(),
+      delayMs: COALESCE_MS,
+      isHidden: () => document.visibilityState === "hidden",
+    });
+    coalescerRef.current = c;
+    const onVis = () => c.onVisible();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      c.dispose();
+      coalescerRef.current = null;
+    };
   }, [router]);
+  const requestRefresh = useCallback(() => coalescerRef.current?.request(), []);
+
+  // ── 兜底定时刷新：SSE 连着 5 分钟，断了 1 分钟 ──
+  useEffect(() => {
+    const t = setInterval(requestRefresh, live ? REFRESH_LIVE_MS : REFRESH_MS);
+    return () => clearInterval(t);
+  }, [live, requestRefresh]);
 
   // ── SSE ──
   useEffect(() => {
@@ -87,7 +114,7 @@ export function LiveBar() {
       const d = JSON.parse((e as MessageEvent).data);
       setLastEvent(d.latestQuoteTs ?? null);
       // 数据变了就软刷新，但不弹通知 —— 数据刷新不需要人做动作
-      router.refresh();
+      requestRefresh();
     });
 
     es.addEventListener("notify", e => {
@@ -95,7 +122,7 @@ export function LiveBar() {
       lastIdRef.current = Math.max(lastIdRef.current, n.id);
       // 不再截断成 8 条：显示多少由铃铛里的"加载更多"管，这里是数据源不该替 UI 做决定
       setNotices(prev => dedupeMerge(prev, [n], liveCap(revealedRef.current)));
-      router.refresh();
+      requestRefresh();
       // 只有 critical / warn 才弹桌面通知（spec §13：只有关键信号才响）。
       // info 也弹的话，用户两天后就会关掉通知权限，等于把 critical 一起弄哑
       if (notifyOn && n.severity !== "info" && typeof Notification !== "undefined"
@@ -124,7 +151,7 @@ export function LiveBar() {
     });
 
     return () => es.close();
-  }, [router, notifyOn]);
+  }, [requestRefresh, notifyOn]);
 
   // 权限只能由用户点击触发（浏览器要求），不能页面一加载就弹
   const enableNotify = useCallback(async () => {
