@@ -56,8 +56,8 @@ export interface JobSlot {
   durationMin: number;
 }
 
-/** 盘中 09:35–11:30、13:00–14:55，每 5 分钟，避开午休 */
-export function intradaySlots(): string[] {
+/** 盘中常规网格：09:35–11:30、13:00–14:55，每 5 分钟，避开午休 */
+function regularIntradaySlots(): string[] {
   const out: string[] = [];
   for (const h of [9, 10, 11, 13, 14]) {
     for (let m = 0; m < 60; m += 5) {
@@ -72,6 +72,21 @@ export function intradaySlots(): string[] {
 }
 
 /**
+ * 网格之外的关键时点，各有一个网格接不住的用途：
+ *   09:26 集合竞价撮合完，开盘价已定 —— 跳空高/低开在连续竞价前就看得见
+ *   09:31 连续竞价第一分钟 —— 开盘冲高/砸盘的第一手形态，等到 09:35 已经走完
+ *   14:57 收盘集合竞价前最后一笔连续竞价价 —— 止损按收盘价判，尾盘要在这一刻
+ *         看清"收在止损线下"是否成立，之后就只能挂集合竞价单了
+ */
+export const EXTRA_INTRADAY_SLOTS = ["09:26", "09:31", "14:57"] as const;
+
+/** 盘中全部时点（常规网格 + 关键时点），升序 */
+export function intradaySlots(): string[] {
+  return [...new Set([...regularIntradaySlots(), ...EXTRA_INTRADAY_SLOTS])]
+    .sort((a, b) => hmToMinutes(a) - hmToMinutes(b));
+}
+
+/**
  * 盘中采集的轮次间隔（分钟），**从时刻表推出来**。
  *
  * 界面上要告诉用户"候选池多久变一次"。那个数字不能手打：作战台的候选池是渲染时
@@ -82,7 +97,9 @@ export function intradaySlots(): string[] {
  * 平均会被它拉成十几分钟，而实际节奏是 5 分钟。
  */
 export function intradayIntervalMin(): number {
-  const slots = SCHEDULE.find(j => j.job === "intraday")?.slots ?? [];
+  // 只看常规网格：09:26/09:31/14:57 这几个关键时点挨得近，算进来会把"5 分钟一轮"说成 2 分钟
+  const extra = new Set<string>(EXTRA_INTRADAY_SLOTS);
+  const slots = (SCHEDULE.find(j => j.job === "intraday")?.slots ?? []).filter(s => !extra.has(s));
   if (slots.length < 2) return 0;
   let min = Number.POSITIVE_INFINITY;
   for (let i = 1; i < slots.length; i++) {

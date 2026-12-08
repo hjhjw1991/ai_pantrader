@@ -10,7 +10,10 @@ import {
   STALE_CLAIM_FLOOR_MIN, WAKE_GAP_MIN,
 } from "@/lib/data/wake";
 import { dueSlots, createScheduler } from "@/lib/data/scheduler";
-import { SCHEDULE } from "@/lib/data/schedule";
+import { SCHEDULE, intradaySlots } from "@/lib/data/schedule";
+
+/** 不可回补时点数：盘中全部 + 收盘 + 盘前计划。从时刻表推，加时点不用改用例 */
+const NON_BACKFILL = intradaySlots().length + 2;
 import { setMeta } from "@/lib/data/meta";
 
 let dir: string, db: any;
@@ -169,8 +172,8 @@ describe("不可回补时点补记 missed", () => {
       "SELECT DISTINCT job FROM job_run WHERE date='2026-08-04' ORDER BY job"
     ).all().map((r: any) => r.job);
     expect(jobs).toEqual(["close", "intraday", "plan"]);
-    // 48 个盘中 + 1 个收盘 + 1 个盘前计划
-    expect(n).toBe(50);
+    // 盘中全部（51）+ 1 个收盘 + 1 个盘前计划
+    expect(n).toBe(NON_BACKFILL);
     for (const r of db.prepare("SELECT status FROM job_run").all()) {
       expect(r.status).toBe("missed");
     }
@@ -194,7 +197,7 @@ describe("不可回补时点补记 missed", () => {
   it("幂等：重复调用不翻倍（INSERT OR IGNORE）", () => {
     markUnaccountedMissed(db, ["2026-08-04"]);
     expect(markUnaccountedMissed(db, ["2026-08-04"])).toBe(0);
-    expect(db.prepare("SELECT COUNT(*) c FROM job_run").get().c).toBe(50);
+    expect(db.prepare("SELECT COUNT(*) c FROM job_run").get().c).toBe(NON_BACKFILL);
   });
 
   it("不覆盖已有记录 —— 那天真跑过的 done 不能被改写成 missed", () => {
@@ -203,8 +206,8 @@ describe("不可回补时点补记 missed", () => {
     expect(db.prepare(
       "SELECT status FROM job_run WHERE date='2026-08-04' AND slot='09:35'"
     ).get().status).toBe("done");
-    // 只补了剩下的 49 个（48 盘中 + 收盘 + 盘前计划，减去已 done 的那一个）
-    expect(n).toBe(49);
+    // 只补了剩下的（盘中 + 收盘 + 盘前计划，减去已 done 的那一个）
+    expect(n).toBe(NON_BACKFILL - 1);
   });
 });
 
@@ -352,11 +355,11 @@ describe("调度器接入唤醒补偿", () => {
     // 漏采日的快照时点如实记 missed
     expect(db.prepare(
       "SELECT COUNT(*) c FROM job_run WHERE date='2026-08-05' AND status='missed'"
-    ).get().c).toBe(50);
-    // 08-04 已经有一条 10:00 的残留行，其余 49 个补记 missed，不覆盖那一条
+    ).get().c).toBe(NON_BACKFILL);
+    // 08-04 已经有一条 10:00 的残留行，其余补记 missed，不覆盖那一条
     expect(db.prepare(
       "SELECT COUNT(*) c FROM job_run WHERE date='2026-08-04' AND status='missed'"
-    ).get().c).toBe(49);
+    ).get().c).toBe(NON_BACKFILL - 1);
     // 补偿真的跑了，用 wake: 标签，不占真实时点
     const comp = db.prepare(
       "SELECT job, slot FROM job_run WHERE date='2026-08-06' AND slot LIKE 'wake:%' ORDER BY job"

@@ -6,7 +6,7 @@ import { openDb } from "@/lib/db";
 import { runMigrations } from "@/lib/db/migrate";
 import { createScheduler, dueSlots, todayRuns } from "@/lib/data/scheduler";
 import { jobOutcome } from "@/lib/data/jobs";
-import { SCHEDULE, intradaySlots, intradayIntervalMin, awakeWindows, hmToMinutes, allSlots } from "@/lib/data/schedule";
+import { SCHEDULE, EXTRA_INTRADAY_SLOTS, intradaySlots, intradayIntervalMin, awakeWindows, hmToMinutes, allSlots } from "@/lib/data/schedule";
 
 let dir: string, db: any;
 beforeEach(() => {
@@ -37,11 +37,12 @@ const clients = () => ({
 });
 
 describe("时刻表", () => {
-  it("盘中 48 个时点，避开午休", () => {
+  it("盘中 48 个常规时点 + 09:26/09:31/14:57 三个关键时点，避开午休、升序", () => {
     const s = intradaySlots();
-    expect(s.length).toBe(48);
-    expect(s[0]).toBe("09:35");
-    expect(s[s.length - 1]).toBe("14:55");
+    expect(s.length).toBe(51);
+    expect(s.slice(0, 3)).toEqual(["09:26", "09:31", "09:35"]);
+    expect(s.slice(-2)).toEqual(["14:55", "14:57"]);
+    expect([...s].sort((a, b) => hmToMinutes(a) - hmToMinutes(b))).toEqual(s);
     expect(s).not.toContain("12:00");
     expect(s).not.toContain("11:35");
   });
@@ -65,7 +66,7 @@ describe("dueSlots", () => {
   it("只取已到点的时点", () => {
     const due = dueSlots(db, at("09:41"));
     const intr = due.filter(d => d.job === "intraday").map(d => d.slot);
-    expect(intr).toEqual(["09:35", "09:40"]);
+    expect(intr).toEqual(["09:26", "09:31", "09:35", "09:40"]);
   });
 
   it("盘中补跑只跑最后一个，其余记 missed —— 连补 6 次拿的是同一份当前行情", () => {
@@ -73,7 +74,7 @@ describe("dueSlots", () => {
     const run = due.filter(d => d.action === "run").map(d => d.slot);
     const missed = due.filter(d => d.action === "missed").map(d => d.slot);
     expect(run).toEqual(["10:05"]);
-    expect(missed).toEqual(["09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]);
+    expect(missed).toEqual(["09:26", "09:31", "09:35", "09:40", "09:45", "09:50", "09:55", "10:00"]);
   });
 
   it("单次 job 过点后仍补跑（晚跑仍有意义）", () => {
@@ -87,7 +88,7 @@ describe("dueSlots", () => {
       "INSERT INTO job_run (date,job,slot,status,runner) VALUES ('2026-08-05','intraday','09:35','done','launchd')"
     ).run();
     const intr = dueSlots(db, at("09:41")).filter(d => d.job === "intraday").map(d => d.slot);
-    expect(intr).toEqual(["09:40"]);
+    expect(intr).toEqual(["09:26", "09:31", "09:40"]);
   });
 
   it("时点按上海时间判定，不受宿主时区影响", () => {
@@ -239,8 +240,9 @@ describe("采集节奏对外可读", () => {
     expect(intradayIntervalMin()).toBe(5);
   });
 
-  it("取的是最小相邻间隔，不被午休那段 90 分钟带偏", () => {
-    const slots = intradaySlots();
+  it("取的是常规网格的最小相邻间隔，不被午休 90 分钟、也不被关键时点 2 分钟带偏", () => {
+    const extra = new Set<string>(EXTRA_INTRADAY_SLOTS);
+    const slots = intradaySlots().filter(x => !extra.has(x));
     const gaps = slots.slice(1).map((s, i) => hmToMinutes(s) - hmToMinutes(slots[i]));
     expect(Math.max(...gaps)).toBeGreaterThan(60);      // 午休确实在里面
     expect(intradayIntervalMin()).toBe(Math.min(...gaps));
