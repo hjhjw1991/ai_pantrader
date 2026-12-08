@@ -513,8 +513,14 @@ export interface StopHit {
  * 盘中成交 → 成交当日就在持仓期内；收盘价成交 → 当日整根 K 线都在建仓之前，从次日起。
  */
 export function resolveStop(
-  db: Db, code: string, stopPx: number, from: string, to: string
+  db: Db, code: string, stopPx: number, from: string, to: string, refDate?: string
 ): StopHit | null {
+  if (refDate != null) {
+    const hit = firstCrossAdj(db, code, stopPx, refDate, from, to, "stop");
+    if (!hit) return null;
+    const gap = hit.oAdj != null && hit.oAdj <= hit.levelAdj;
+    return { date: hit.date, px: gap ? (hit.oAdj as number) : hit.levelAdj, gap, open: hit.oAdj };
+  }
   const row = db.prepare(
     `SELECT date, o FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
        AND l IS NOT NULL AND l <= ? ORDER BY date LIMIT 1`
@@ -528,6 +534,30 @@ export function resolveStop(
     date: row.date, px: (gap ? (row.o as number) : stopPx) * f, gap,
     open: row.o == null ? null : row.o * f,
   };
+}
+
+/**
+ * 跨除权的到价判定：止损/止盈价是 refDate（决策基准日）牌面上的原始价，
+ * 持仓期内一旦除权（送转、分红），之后的原始 K 线整体下移一截 ——
+ * 直接拿原始 l 比原始止损价，10 送 10 当天必然"破位"，分红季离止损近的也会被假打掉。
+ * 所以两边都换到后复权数轴再比：levelAdj = level × f(refDate)，bar × f(bar.date)。
+ * 区间内没除权时 f 恒定，结果与原始价比较完全相同。
+ */
+function firstCrossAdj(
+  db: Db, code: string, level: number, refDate: string, from: string, to: string,
+  side: "stop" | "tp",
+): { date: string; oAdj: number | null; levelAdj: number } | null {
+  const levelAdj = level * adjFactorOn(db, code, refDate);
+  const rows = db.prepare(
+    `SELECT date, o, h, l FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
+       AND ${side === "stop" ? "l" : "h"} IS NOT NULL ORDER BY date`
+  ).all(code, from, to) as Array<{ date: string; o: number | null; h: number | null; l: number | null }>;
+  for (const r of rows) {
+    const f = adjFactorOn(db, code, r.date);
+    const crossed = side === "stop" ? (r.l as number) * f <= levelAdj : (r.h as number) * f >= levelAdj;
+    if (crossed) return { date: r.date, oAdj: r.o == null ? null : r.o * f, levelAdj };
+  }
+  return null;
 }
 
 export interface TakeProfitHit {
@@ -548,8 +578,14 @@ export interface TakeProfitHit {
  * 算出的成交价再换到后复权基准 —— 与止损那一段同一套，混口径就是 B4 那个 bug。
  */
 export function resolveTakeProfit(
-  db: Db, code: string, tpPx: number, from: string, to: string
+  db: Db, code: string, tpPx: number, from: string, to: string, refDate?: string
 ): TakeProfitHit | null {
+  if (refDate != null) {
+    const hit = firstCrossAdj(db, code, tpPx, refDate, from, to, "tp");
+    if (!hit) return null;
+    const gap = hit.oAdj != null && hit.oAdj >= hit.levelAdj;
+    return { date: hit.date, px: gap ? (hit.oAdj as number) : hit.levelAdj, gap };
+  }
   const row = db.prepare(
     `SELECT date, o FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
        AND h IS NOT NULL AND h >= ? ORDER BY date LIMIT 1`
@@ -723,10 +759,10 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
   const timedOut = timeExitPx !== null;
 
   const stop = entry.triggered && direction === "看涨" && p.stopPx != null && exitFrom !== null
-    ? resolveStop(db, p.code, p.stopPx, exitFrom, holdTo)
+    ? resolveStop(db, p.code, p.stopPx, exitFrom, holdTo, base)
     : null;
   const takeProfit = entry.triggered && direction === "看涨" && p.takeProfitPx != null && exitFrom !== null
-    ? resolveTakeProfit(db, p.code, p.takeProfitPx, exitFrom, holdTo)
+    ? resolveTakeProfit(db, p.code, p.takeProfitPx, exitFrom, holdTo, base)
     : null;
   const stopBreached = stop !== null;
   const stopBreachDate = stop?.date ?? null;

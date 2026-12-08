@@ -270,6 +270,37 @@ describe("ledger/reconcile 结算", () => {
     expect(att.outcome!.mfePct).toBeCloseTo(1, 6);
   });
 
+  it("持仓期内除权（10 送 10）原始价腰斩不算破止损 —— 止损价按决策日牌面，跨除权要换后复权比", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      // 除权日：原始价减半、因子翻倍，后复权 9.9~10.1，离止损 9 还远
+      { date: "2026-08-05", c: 5.0, o: 5.05, h: 5.05, l: 4.95, f: 2 },
+      { date: "2026-08-06", c: 5.0, f: 2 },
+      { date: "2026-08-07", c: 5.0, f: 2 },
+      { date: "2026-08-10", c: 5.0, f: 2 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "xr1", stopPx: 9, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.ok).toBe(true);
+    expect(att.facts!.exit.kind).not.toBe("止损");
+    expect(att.outcome!.actualPct).toBeCloseTo(0, 6);
+  });
+
+  it("除权后够到止盈要认 —— 原始高价 5.6 换后复权 11.2 已过止盈 11", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 5.0, f: 2 },
+      { date: "2026-08-06", c: 5.5, o: 5.2, h: 5.6, l: 5.1, f: 2 },
+      { date: "2026-08-07", c: 5.0, f: 2 },
+      { date: "2026-08-10", c: 5.0, f: 2 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "xr2", stopPx: null, takeProfitPx: 11, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.facts!.exit).toMatchObject({ kind: "止盈", date: "2026-08-06" });
+    expect(att.facts!.exit.px).toBeCloseTo(11, 6);
+    expect(att.outcome!.actualPct).toBeCloseTo(10, 6);
+  });
+
   it("看跌方向不适用止损口径：价格往下走正是清仓要的方向", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
@@ -377,7 +408,7 @@ describe("ledger/reconcile 复权口径", () => {
 
   it("跨除权台阶时，止损离场价按破位当日的因子换算", () => {
     // 08-05 除权（10 送 10）：原始价腰斩、因子翻倍，后复权价连续。
-    // 止损价随除权从 9 调整到 4.5（同一条风控线的两种报价）
+    // 止损价 9 是决策日（除权前）牌面；除权后同一条风控线的原始报价是 4.5，后复权都是 90
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10, f: 10 },
       { date: "2026-08-04", o: 10, h: 10.5, l: 9.5, c: 10.2, f: 10 },
@@ -386,13 +417,13 @@ describe("ledger/reconcile 复权口径", () => {
       { date: "2026-08-07", c: 4.0, f: 20 },
       { date: "2026-08-10", c: 3.8, f: 20 },
     ]);
-    recordPrediction(db, mkPred({ id: "a2", stopPx: 4.5, validUntil: "2026-08-10" }));
+    recordPrediction(db, mkPred({ id: "a2", stopPx: 9, validUntil: "2026-08-10" }));
 
     const rep = reconcile(db, { asOf: "2026-08-11", ...NO_TIMEOUT });
     expect(rep.settled).toHaveLength(1);
     const o = rep.settled[0];
-    // 入场 100 → 止损成交 4.5×20=90，真实 -10%。
-    // 旧口径（入场原始价 10、止损价原始 4.5）会算出 -55%
+    // 入场 100 → 止损成交 9×10 = 4.5×20 = 90，真实 -10%。
+    // 原始价直接比（l 4.4 对止损 9）也会破位，但那是除权假破位，见「10 送 10」用例
     expect(o.actualPct).toBeCloseTo(-10, 6);
     expect(o.attribution).toContain("破止损");
   });
