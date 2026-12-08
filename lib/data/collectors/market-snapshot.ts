@@ -57,11 +57,24 @@ export async function collectMarketSnapshot(
     done++;
     onProgress?.({ done, total: batches.length, written, failedBatches });
   }
-  db.transaction((qs: Quotes) => {
-    for (const q of qs) {
-      stmt.run(ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
-               JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose }));
-    }
-  })(fetched);
+  try {
+    db.transaction((qs: Quotes) => {
+      for (const q of qs) {
+        stmt.run(ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
+                 JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose }));
+      }
+    })(fetched);
+  } catch (e: any) {
+    /**
+     * 落库失败（库忙超时、磁盘满……）不往外抛：以前每批各自提交时，写失败只丢那一批、
+     * 记一条缺口，盘中任务照常往下走（信号、分钟线）。整轮一次写入之后这一步失败
+     * 等于整轮没有，照实记成缺口，并按全部批次失败返回 —— 但不能让它把后面的步骤也带崩。
+     */
+    try {
+      recordGap(db, today(), client.source, "quote_snapshot",
+                `round write of ${fetched.length} rows failed: ${e.message}`, false);
+    } catch { /* 记缺口也写不进去，说明库本身有问题；返回值里的失败数仍如实 */ }
+    return { written: 0, failedBatches: batches.length };
+  }
   return { written, failedBatches };
 }

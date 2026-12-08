@@ -105,6 +105,19 @@ describe("collectMarketSnapshot", () => {
     expect((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n).toBe(130);
   });
 
+  it("整轮落库失败：不抛穿，记缺口，按全部批次失败返回", async () => {
+    db.exec(`CREATE TRIGGER t_fail BEFORE INSERT ON quote_snapshot
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    const codes = Array.from({ length: 130 }, (_, i) => String(600000 + i));
+    const text = codes.map(c => gtimgLine(c, "x", "1.0")).join("\n");
+    const r = await collectMarketSnapshot(db, clientReturning(text) as any, codes);
+    expect(r).toEqual({ written: 0, failedBatches: 3 });
+    expect((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n).toBe(0);
+    const gaps = db.prepare("SELECT kind FROM data_gap").all() as any[];
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0].kind).toBe("quote_snapshot");
+  });
+
   it("超过 60 只自动分批", async () => {
     const codes = Array.from({ length: 130 }, (_, i) => String(600000 + i));
     const text = codes.map(c => gtimgLine(c, "x", "1.0")).join("\n");
