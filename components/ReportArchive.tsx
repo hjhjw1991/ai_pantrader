@@ -7,6 +7,8 @@ import { deleteOutcome, useArchiveRefresh, useArchiveRows } from "@/components/A
 import { NoRows } from "@/components/EmptyState";
 import { Panel } from "@/components/Panel";
 import type { ReportSummary } from "@/lib/ui/queries";
+import { ReportCompare, type CompareItem } from "@/components/ReportCompare";
+import { COMPARE_MAX } from "@/lib/ui/report-compare";
 
 /**
  * 回测/扫描存档。
@@ -28,8 +30,42 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  /** 勾选来对比的回测（扫描没有单条净值，不参与对比） */
+  const [picked, setPicked] = useState<string[]>([]);
+  const [compare, setCompare] = useState<CompareItem[] | null>(null);
   // 删除请求在飞、或服务端重渲染还在路上，按钮都不该重新可点
   const working = busy || refreshing;
+
+  function togglePick(id: string) {
+    setPicked(p => p.includes(id) ? p.filter(x => x !== id) : p.length >= COMPARE_MAX ? p : [...p, id]);
+  }
+
+  /** 并行取完整报告再渲染对比；任一份取不到就整体报错，不拿缺了一份的对比冒充完整 */
+  async function runCompare() {
+    // 已删掉的不再对比
+    const ids = picked.filter(id => shown.some(r => r.id === id));
+    if (ids.length < 2) return;
+    setBusy(true); setErr(null); setCompare(null);
+    try {
+      const items = await Promise.all(ids.map(async (id) => {
+        const r = await fetch(`/api/backtest/reports?id=${encodeURIComponent(id)}`);
+        const j = await r.json();
+        if (!r.ok) throw new Error(j?.error ?? `HTTP ${r.status}`);
+        if (j.kind !== "backtest") throw new Error("扫描存档不能参与对比");
+        const row = shown.find(x => x.id === id)!;
+        return {
+          id,
+          label: `${row.ts.slice(5, 16)} ${row.label ?? `${row.strategyId}@${row.strategyVersion}`}`,
+          report: j.report as BacktestReport,
+        };
+      }));
+      setCompare(items);
+    } catch (e) {
+      setErr(`对比失败：${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function open(id: string) {
     if (openId === id) { setOpenId(null); setReport(null); setSweep(null); return; }
@@ -113,6 +149,7 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
             <table className="dense">
               <thead>
                 <tr>
+                  <th title={`勾选 2~${COMPARE_MAX} 份回测并排对比`}>比</th>
                   <th>跑于</th>
                   <th>类型</th>
                   <th>策略</th>
@@ -127,6 +164,17 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
               <tbody>
                 {shown.map((r) => (
                   <tr key={r.id} className={openId === r.id ? "text-ink" : undefined}>
+                    <td>
+                      {r.kind === "backtest" ? (
+                        <input
+                          type="checkbox"
+                          aria-label="加入对比"
+                          checked={picked.includes(r.id)}
+                          disabled={!picked.includes(r.id) && picked.length >= COMPARE_MAX}
+                          onChange={() => togglePick(r.id)}
+                        />
+                      ) : null}
+                    </td>
                     <td className="num text-ink-3">{r.ts.slice(5, 19)}</td>
                     <td>{r.kind === "sweep" ? `扫描 ${r.evaluated ?? "—"} 点` : "回测"}</td>
                     <td className="text-ink-2 max-w-[22rem] truncate" title={r.label ?? undefined}>
@@ -136,7 +184,14 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
                     {/* 扫描没有单点指标，如实画破折号，不拿最优点的数字冒充整体 */}
                     <td className="num">{pct(r.annualReturn)}</td>
                     <td className="num">{pct(r.maxDrawdown)}</td>
-                    <td className="num">{r.calmar === null ? "—" : r.calmar.toFixed(2)}</td>
+                    {/* 0 多半是"样本不够不给分"，不是"策略很差"：点开或对比能看到具体原因 */}
+                    <td
+                      className="num"
+                      title={r.calmar === 0 ? "Calmar 记 0：样本不足一年 / 成交少于 30 笔 / 零回撤之一。查看或对比可见具体原因" : undefined}
+                    >
+                      {r.calmar === null ? "—" : r.calmar.toFixed(2)}
+                      {r.calmar === 0 ? <span className="text-ink-3">*</span> : null}
+                    </td>
                     <td className="num">{r.trades ?? "—"}</td>
                     <td className="whitespace-nowrap">
                       <button
@@ -171,6 +226,26 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
             </table>
           </div>
         )}
+
+        {shown.some(r => r.kind === "backtest") ? (
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              className="border border-line-2 rounded-sm px-2 py-0.5 text-ink-2 hover:text-ink disabled:opacity-40"
+              disabled={working || picked.filter(id => shown.some(r => r.id === id)).length < 2}
+              onClick={() => void runCompare()}
+            >
+              对比所选（{picked.filter(id => shown.some(r => r.id === id)).length}）
+            </button>
+            {compare !== null || picked.length > 0 ? (
+              <button className="text-ink-3 hover:text-ink" onClick={() => { setPicked([]); setCompare(null); }}>
+                清空
+              </button>
+            ) : null}
+            <span className="text-ink-3">勾 2~{COMPARE_MAX} 份回测：指标并排、净值叠图、只列不同的参数</span>
+          </div>
+        ) : null}
+
+        {compare !== null ? <ReportCompare items={compare} /> : null}
 
         {/* 删除成功但服务端还在重渲染时也要有话讲：这中间几秒界面上什么都没变，
             不写"刷新中…"的话，看上去和删除失败没有区别 */}

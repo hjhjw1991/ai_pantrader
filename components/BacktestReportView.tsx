@@ -5,6 +5,7 @@ import { AreaSeries, LineSeries, createChart, type UTCTimestamp } from "lightwei
 import type { BacktestReport } from "@/lib/contracts/backtest";
 import { Num } from "@/components/Num";
 import { KV, Tag } from "@/components/Panel";
+import { calmarCaveats } from "@/lib/ui/report-compare";
 
 /**
  * 回测报告渲染。
@@ -62,6 +63,7 @@ export function BacktestReportView({ report }: { report: BacktestReport }) {
   }, [report]);
 
   const low = report.coverage.lowConfidenceFactors;
+  const caveats = calmarCaveats(report);
 
   return (
     <div className="flex flex-col gap-3">
@@ -105,6 +107,12 @@ export function BacktestReportView({ report }: { report: BacktestReport }) {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6">
         <KV label="Calmar" hint="优化目标">
           <Num v={report.metrics.calmar} digits={2} />
+          {/* 记 0 是"样本不够不给分"，不是"策略很差" —— 不说清楚，人会照着 0 去改参数 */}
+          {caveats.length > 0 ? (
+            <span className="block text-warn text-[10px]" title="Calmar 退化规则见 lib/backtest/metrics.ts">
+              样本不足，记 0：{caveats.join("；")}
+            </span>
+          ) : null}
         </KV>
         <KV label="年化收益">
           <Num v={report.metrics.annualReturn} kind="ratio" dir />
