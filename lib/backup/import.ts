@@ -118,7 +118,16 @@ export async function importBak(
       for (const t of TABLES) {
         const allCols = db.prepare(`PRAGMA table_info(${t.name})`)
           .all().map((r: any) => r.name as string);
-        const cols = allCols.filter(c => !(t.omitCols ?? []).includes(c));
+        // 旧备份里没有后来迁移新增的列（如 quote_snapshot.quote_ts）：只搬两边都有的列，
+        // 缺的列落本库默认值（NULL）。否则 SELECT 一个不存在的列，整个导入直接报错。
+        const incCols = new Set((db.prepare(`PRAGMA inc.table_info(${t.name})`)
+          .all() as Array<{ name: string }>).map(r => r.name));
+        // 整张表都没有（备份早于这张表的迁移，如 outcome_revision）：没东西可搬，跳过
+        if (incCols.size === 0) {
+          changes[t.name] = { inserted: 0, updated: 0, skipped: 0 };
+          continue;
+        }
+        const cols = allCols.filter(c => !(t.omitCols ?? []).includes(c) && incCols.has(c));
         const colList = cols.join(", ");
         const on = t.pk.map(k => `main.${t.name}.${k} = inc.${t.name}.${k}`).join(" AND ");
 

@@ -160,4 +160,25 @@ describe("importBak", () => {
     expect((check.prepare("SELECT COUNT(*) n FROM lhb").get() as any).n).toBe(1);
     check.close();
   });
+  it("merge 早于新迁移的旧备份：缺的列落 NULL，不报错", async () => {
+    // 模拟 039 之前导出的包：quote_snapshot 还没有 quote_ts 列
+    const srcPath = path.join(dir, "old.db");
+    const src = seed(srcPath, [["601012", "2026-07-31", 14]]);
+    src.exec("ALTER TABLE quote_snapshot DROP COLUMN quote_ts");
+    src.prepare("INSERT INTO quote_snapshot (ts, code, price) VALUES (?, ?, ?)")
+      .run("2026-07-31 10:00:00.000", "601012", 14);
+    const bak = path.join(dir, "old.ptbak");
+    await exportBak(src, srcPath, bak);
+    src.close();
+
+    const dstPath = path.join(dir, "dst.db");
+    seed(dstPath, []).close();
+    const rep = await importBak(bak, dstPath, { mode: "merge" });
+    expect(rep.changes.quote_snapshot.inserted).toBe(1);
+
+    const check = openDb(dstPath);
+    const r = check.prepare("SELECT price, quote_ts FROM quote_snapshot WHERE code = '601012'").get() as any;
+    expect(r).toEqual({ price: 14, quote_ts: null });
+    check.close();
+  });
 });

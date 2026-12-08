@@ -17,15 +17,26 @@ export interface SnapshotProgress {
   failedBatches: number;
 }
 
+function hasColumn(db: Db, table: string, col: string): boolean {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>)
+    .some(c => c.name === col);
+}
+
 export async function collectMarketSnapshot(
   db: Db, client: SourceClient, codes: string[],
   onProgress?: (p: SnapshotProgress) => void
 ): Promise<{ written: number; failedBatches: number }> {
   const ts = shanghaiTs();
+  // quote_ts 是 039 加的列。网页可能先于守护进程升级、库还没迁移 —— 没有这列就照旧写，不能整轮写失败
+  const withQuoteTs = hasColumn(db, "quote_snapshot", "quote_ts");
   const stmt = db.prepare(
-    `INSERT OR REPLACE INTO quote_snapshot
-     (ts, code, price, pct, turnover, amplitude, bid_ask_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+    withQuoteTs
+      ? `INSERT OR REPLACE INTO quote_snapshot
+         (ts, code, price, pct, turnover, amplitude, bid_ask_json, quote_ts)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      : `INSERT OR REPLACE INTO quote_snapshot
+         (ts, code, price, pct, turnover, amplitude, bid_ask_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
 
   /**
@@ -60,8 +71,11 @@ export async function collectMarketSnapshot(
   try {
     db.transaction((qs: Quotes) => {
       for (const q of qs) {
-        stmt.run(ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
-                 JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose }));
+        const args: unknown[] = [ts, q.code, q.price, q.pct, q.turnover, q.amplitude,
+                 JSON.stringify({ o: q.open, h: q.high, l: q.low, pc: q.prevClose })];
+        // 源没给时间（空串）存 NULL：未知就是未知，别拿采集时刻 ts 冒充报价时刻
+        if (withQuoteTs) args.push(q.quoteTs || null);
+        stmt.run(...args);
       }
     })(fetched);
   } catch (e: any) {

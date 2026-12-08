@@ -51,6 +51,21 @@ describe("collectMarketSnapshot", () => {
     expect(n.n).toBe(2);
   });
 
+  it("存行情源自带的报价时间 quote_ts；源没给就存 NULL，不拿采集时刻冒充", async () => {
+    const withTs = gtimgLine("601012", "隆基绿能", "13.0").replace(/^(v_\w+="(?:[^~]*~){30})[^~]*/, "$120261209143000");
+    const text = [withTs, gtimgLine("000001", "平安银行", "11.0").replace(/^(v_\w+="(?:[^~]*~){30})[^~]*/, "$1")].join("\n");
+    await collectMarketSnapshot(db, clientReturning(text) as any, ["601012", "000001"]);
+    const rows = db.prepare("SELECT code, quote_ts FROM quote_snapshot ORDER BY code").all();
+    expect(rows).toEqual([{ code: "000001", quote_ts: null }, { code: "601012", quote_ts: "20261209143000" }]);
+  });
+
+  it("库还没迁移到 039（没有 quote_ts 列）时照旧写快照", async () => {
+    db.exec("ALTER TABLE quote_snapshot DROP COLUMN quote_ts");
+    const r = await collectMarketSnapshot(db, clientReturning(gtimgLine("601012", "隆基绿能", "13.0")) as any, ["601012"]);
+    expect(r.written).toBe(1);
+    expect((db.prepare("SELECT COUNT(*) n FROM quote_snapshot").get() as any).n).toBe(1);
+  });
+
   it("批次失败时记 data_gap，不抛穿也不静默", async () => {
     const r = await collectMarketSnapshot(db, clientReturning("", false) as any, ["601012"]);
     expect(r.written).toBe(0);
