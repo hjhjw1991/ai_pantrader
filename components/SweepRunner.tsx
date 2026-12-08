@@ -383,6 +383,7 @@ function SweepResult({ r }: { r: SweepReport }) {
           ? " 也就是说：这些参数里挑出来的最好成绩，没有超过「光靠挑」能给的高度 —— 它更像是试出来的，不是找出来的。"
           : " 峰陡度看形状（旁边是不是悬崖），去水看次数（挑了多少次），两个都要看。"}
       </p>
+      <PboLine pbo={r.pbo} />
 
       {r.coverage.coverage < 0.9 ? (
         <p className="text-warn text-[11px]">
@@ -530,3 +531,28 @@ function SweepProgress({
     </div>
   );
 }
+
+/**
+ * 过拟合概率一行。三种情况分开说：老结果没算过 / 区间太短算不了 / 算出来了。
+ * 混成一句"—"会让人分不清是"没问题"还是"不知道"。
+ */
+export function PboLine({ pbo }: { pbo: SweepReport["pbo"] }) {
+  if (pbo === undefined) {
+    return <p className="text-ink-3 text-[11px]">过拟合概率（PBO）：这份结果跑在加入 PBO 之前，没有算过。</p>;
+  }
+  if (pbo === null) {
+    return (
+      <p className="text-ink-3 text-[11px]">
+        过拟合概率（PBO）：算不了 —— 区间太短（切 8 段后每段不足 5 个交易日）或有效参数组不足 2 组，不编一个数。
+      </p>
+    );
+  }
+  return (
+    <p className={pbo.overfitSuspected ? "text-danger text-[11px]" : "text-ink-3 text-[11px]"}>
+      过拟合概率（PBO）<span className="num">{(pbo.pbo * 100).toFixed(0)}%</span>
+      <span className="text-ink-3">（{pbo.blocks} 段 · {pbo.combos} 种样本内/外切法 · {pbo.trials} 组参数）</span>：
+      {pbo.note}
+    </p>
+  );
+}
+

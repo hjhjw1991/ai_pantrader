@@ -9,6 +9,8 @@ import { runBacktest as replay } from "@/lib/backtest";
 import { runBacktestAsync as replayAsync, ReplayAborted, type ReplayProgress } from "@/lib/backtest/replay";
 import { gridPoints, heatmap, optimize, type ParamGrid } from "@/lib/backtest/optimizer";
 import { canonicalJson } from "@/lib/backtest/hash";
+import { computePbo } from "@/lib/backtest/pbo";
+import { dailyReturns } from "@/lib/backtest/series";
 import { overrideConfigParams, readStrategyConfig } from "@/lib/ui/adapters/strategy";
 import { parseStrategy, StrategyConfigError } from "@/lib/strategy/loader";
 import type { SlotConfig } from "@/lib/contracts/slots";
@@ -249,6 +251,14 @@ export function resolveBacktestTarget(
  */
 export const SWEEP_MAX_POINTS = 36;
 
+/**
+ * 用每个网格点那次回测的日收益算过拟合概率。各点跑的是同一段区间，交易日天然对齐；
+ * 万一长度不一（不该发生），computePbo 返回 null，而不是拿对不齐的序列硬算。
+ */
+function sweepPbo(reports: Map<string, BacktestReport>): SweepReport["pbo"] {
+  return computePbo([...reports.values()].map(r => dailyReturns(r.equity)));
+}
+
 export interface SweepRunInput extends BacktestRunInput {
   /** 轴名是点路径，如 "择时.仓位档位.进攻" */
   grid: Record<string, unknown[]>;
@@ -372,6 +382,7 @@ export async function runSweepAsync(
         sensitivity: result.sensitivity,
         peak: result.peak,
         selection: result.selection,
+        pbo: sweepPbo(reports),
         coverage: bestReport.coverage,
         warnings: result.warnings,
         generatedAt: i.generatedAt,
@@ -455,6 +466,7 @@ export function runSweep(db: Db, i: SweepRunInput): Avail<{ report: SweepReport 
         sensitivity: result.sensitivity,
         peak: result.peak,
         selection: result.selection,
+        pbo: sweepPbo(reports),
         coverage: bestReport.coverage,
         warnings: result.warnings,
         generatedAt: i.generatedAt,

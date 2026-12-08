@@ -56,6 +56,18 @@ describe.skipIf(!cfg.available)("runSweepAsync", () => {
     } finally { teardown(); }
   });
 
+  it("报告带过拟合概率字段：区间太短时如实为 null（不是缺失、不是 0）", async () => {
+    setup();
+    try {
+      const r = await runSweepAsync(db, base());
+      expect(r.available).toBe(true);
+      if (r.available) {
+        expect("pbo" in r.report).toBe(true);
+        expect(r.report.pbo).toBeNull();
+      }
+    } finally { teardown(); }
+  });
+
   it("进度带着点序与日序：3.7 小时的活，只报'进行中'等于没报", async () => {
     setup();
     try {

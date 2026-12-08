@@ -8,6 +8,7 @@ import { NoRows } from "@/components/EmptyState";
 import { Panel } from "@/components/Panel";
 import type { ReportSummary } from "@/lib/ui/queries";
 import { ReportCompare, type CompareItem } from "@/components/ReportCompare";
+import { PboLine } from "@/components/SweepRunner";
 import { COMPARE_MAX } from "@/lib/ui/report-compare";
 
 /**
@@ -285,6 +286,7 @@ export function ReportArchive({ rows: serverRows, keep }: { rows: ReportSummary[
               去水后 <span className="num">{sweep.selection.deflated.toFixed(2)}</span>：{sweep.selection.note}
             </p>
           )}
+          <PboLine pbo={sweep.pbo} />
         </div>
       ) : null}
       </div>

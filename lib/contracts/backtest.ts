@@ -171,6 +171,23 @@ export interface SweepReport {
     note: string;
   };
   /**
+   * 回测过拟合概率（PBO，CSCV 法，见 lib/backtest/pbo.ts）：按样本内挑出的冠军，
+   * 到样本外跌到中位数以下的概率。与 selection 互补：selection 问"挑了多少次"，
+   * pbo 问"挑出来的到别的时间段还好不好"。
+   *
+   * 可选且可为 null：老存档没有这个字段（后补的）；区间太短（每段不足 5 个交易日）或有效参数组不足 2 组时为 null。
+   * 渲染处按缺失 / 算不了分别说明，不脑补成 0。
+   */
+  pbo?: {
+    pbo: number;
+    combos: number;
+    blocks: number;
+    trials: number;
+    medianLogit: number;
+    overfitSuspected: boolean;
+    note: string;
+  } | null;
+  /**
    * 覆盖率取自**最优点那次回测**的报告。
    * 不取平均也不省略：覆盖率 60% 的 Calmar 3.0 和覆盖率 99% 的 Calmar 1.5，
    * 后者才是可信的那个，热力图上的颜色深浅在覆盖率低时一律不可当结论。
