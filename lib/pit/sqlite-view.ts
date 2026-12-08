@@ -496,18 +496,42 @@ export function createSqliteView(db: Db, asOf: string): PointInTimeView {
 
     quote(code: string): Quote | null {
       return cached(`quote|${code}`, () => {
-      const expr = tsLocalExpr("ts");
       // price > 0 直接写进 WHERE：停牌时 gtimg 回 0 价，返回 0 会被因子读成崩盘。
       // 契约明写"不许返回 0 价"，所以宁可退回更早的一条正常快照。
       // 换手/振幅缺失同样整条不要：0 换手会让"换手上限"那道筛假通过。
-      const r = one(
+      const valid = `price > 0 AND ${NOT_NULL("price", "pct", "turnover", "amplitude")}`;
+      /*
+       * 分两段查，都能走 (code, ts) 索引（迁移 039）。回测每个交易日对每只候选票都调一次，
+       * 以前 ORDER BY 一个 CASE 表达式只能把这只票的全部快照捞出来排序（单票 0.37ms），
+       * 现在是直接定位（约 0.01ms）。
+       *
+       * 1) 上海挂钟格式的行（006 迁移之后全部是这种）：字符串序就是时间序。
+       *    `< asOf + U+FFFF` 让同一秒带毫秒的行（"10:00:00.123"）也算 ≤ asOf，与原来按 19 位比较一致。
+       * 2) 还没归一的 UTC 'Z' 行（理论上只剩未迁移的旧库）：只可能比 1) 的结果更新时才有意义，
+       *    所以下界取 1) 那条的 UTC 时刻，范围里几乎只有 Z 行，空表时一次探测就结束。
+       *    两段各取最新，按上海时间比出更新的那条 —— 结果与原来的整表 CASE 排序完全一致。
+       */
+      const wallBound = asOfLocal.replace("T", " ") + "\uffff";
+      const wallRow = one(
         `SELECT ts, code, price, pct, turnover, amplitude
            FROM quote_snapshot
-          WHERE code = ? AND ${expr} <= ? AND price > 0
-            AND ${NOT_NULL("price", "pct", "turnover", "amplitude")}
-          ORDER BY ${expr} DESC LIMIT 1`,
-        code, asOfLocal
+          WHERE code = ? AND ts < ? AND ts NOT LIKE '%Z' AND ${valid}
+          ORDER BY ts DESC LIMIT 1`,
+        code, wallBound
       );
+      const wallLocal = wallRow === null ? null : String(wallRow["ts"]).slice(0, 19).replace(" ", "T");
+      const utcOf = (local: string) =>
+        new Date(`${local}+08:00`).toISOString().slice(0, 19);
+      const zRow = one(
+        `SELECT ts, code, price, pct, turnover, amplitude
+           FROM quote_snapshot
+          WHERE code = ? AND ts >= ? AND ts < ? AND ts LIKE '%Z' AND ${valid}
+          ORDER BY ts DESC LIMIT 1`,
+        code, wallLocal === null ? "" : utcOf(wallLocal), utcOf(asOfLocal) + "\uffff"
+      );
+      const zLocal = zRow === null ? null : toLocalWall(String(zRow["ts"]), true);
+      const r = zRow !== null && zLocal !== null && (wallLocal === null || zLocal > wallLocal)
+        ? zRow : wallRow;
       if (r === null) return null;
       return {
         code: String(r["code"]), ts: String(r["ts"]),
