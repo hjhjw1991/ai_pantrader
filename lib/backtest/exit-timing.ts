@@ -26,7 +26,10 @@ export interface TimingBar {
 
 export type BarLookup = (code: string, date: string) => TimingBar | null;
 
-export type SkipKind = "退市清算" | "找不到卖出决策" | "缺行情" | "限价离场";
+export type SkipKind = "退市清算" | "找不到卖出决策" | "缺行情" | "限价离场" | "决策日刚买入";
+
+/** 回测的成本参数里这里用到的三项 */
+export interface TimingCosts { slippage: number; feeRate: number; minFee: number }
 
 export interface TimingRow {
   code: string;
@@ -72,21 +75,27 @@ export interface TimingSummary {
 const PX_REL_EPS = 1e-6;
 
 export function compareExitTiming(
-  closed: ClosedTrade[], trades: ReplayTrade[], slippage: number, bar: BarLookup
+  closed: ClosedTrade[], trades: ReplayTrade[], costs: TimingCosts, bar: BarLookup
 ): TimingSummary {
-  const skipped: Record<SkipKind, number> = { 退市清算: 0, 找不到卖出决策: 0, 缺行情: 0, 限价离场: 0 };
-  // 同一天同一只票同一账户只会有一笔卖出成交（先卖后买、每票一个决策）
-  const sells = new Map<string, ReplayTrade>();
+  const { slippage } = costs;
+  const skipped: Record<SkipKind, number> = { 退市清算: 0, 找不到卖出决策: 0, 缺行情: 0, 限价离场: 0, 决策日刚买入: 0 };
+  // 同账户同票同日可能有不止一笔卖出（重复决策）。replay 里 trades 与 closed 同时按序推入，
+  // 排队按序配对即可
+  const sells = new Map<string, ReplayTrade[]>();
   for (const t of trades) {
-    if (t.side === "sell") sells.set(`${t.account}|${t.code}|${t.filledOn}`, t);
+    if (t.side !== "sell") continue;
+    const k = `${t.account}|${t.code}|${t.filledOn}`;
+    (sells.get(k) ?? sells.set(k, []).get(k)!).push(t);
   }
 
   const rows: TimingRow[] = [];
   for (const ct of closed) {
-    const s = sells.get(`${ct.account}|${ct.code}|${ct.exitDate}`);
+    const s = sells.get(`${ct.account}|${ct.code}|${ct.exitDate}`)?.shift();
     if (s === undefined) { skipped.找不到卖出决策++; continue; }
     // 退市清算是当天按最后价强平的，没有"次日开盘"这回事
     if (s.decidedOn === s.filledOn) { skipped.退市清算++; continue; }
+    // T+1：决策日当天（或之后加仓刷新了建仓日）买的仓，当天收盘卖不出去，反事实不成立
+    if (ct.entryDate >= s.decidedOn) { skipped.决策日刚买入++; continue; }
 
     const d = bar(ct.code, s.decidedOn);
     const x = bar(ct.code, ct.exitDate);
@@ -102,7 +111,8 @@ export function compareExitTiming(
     const closeOnExitBasis = d.c * d.adj / x.adj;
     const locked = d.prevClose !== null && isOneLimitDown(d, d.prevClose);
     const altPx = locked ? ct.exitPx : closeOnExitBasis * (1 - slippage);
-    const altFees = ct.fees * (altPx / ct.exitPx);
+    // 与 replay 同式：有 5 元最低收费，不能按价格比例缩放
+    const altFees = locked ? ct.fees : Math.max(costs.minFee, altPx * ct.qty * costs.feeRate);
     const basis = ct.entryPx * ct.qty;
     const actualRet = ct.pnl / basis;
     const altRet = ((altPx - ct.entryPx) * ct.qty - altFees) / basis;

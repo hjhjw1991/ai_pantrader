@@ -84,7 +84,7 @@ function bar(code: string, date: string): TimingBar | null {
   return { o: b.o, h: b.h, l: b.l, c: b.c, prevClose: prev, adj: adjFactorOn(db, code, date) };
 }
 
-const s = compareExitTiming(out.detail.closed, out.detail.trades, constraints.slippage, bar);
+const s = compareExitTiming(out.detail.closed, out.detail.trades, constraints, bar);
 
 const pct = (x: number) => `${(x * 100).toFixed(2)}%`;
 function line(name: string, x: TimingSide) {
