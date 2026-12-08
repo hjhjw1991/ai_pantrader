@@ -4,7 +4,8 @@ import { resolveBacktestTarget, ReplayAborted, type ReplayProgress } from "@/lib
 import { runInChild, type HeavyRequest } from "@/lib/ui/heavy-child";
 import type { Avail } from "@/lib/ui/derive";
 import type { BacktestReport } from "@/lib/contracts/backtest";
-import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
+import { overrideConfigParams, readStrategyConfig } from "@/lib/ui/adapters/strategy";
+import { describeOverrides } from "@/lib/ui/overrides";
 import { dbPath, openRead, writeDb } from "@/lib/ui/db";
 import { saveBacktestReport } from "@/lib/ui/mutations";
 import { tryAcquire, release } from "@/lib/ui/heavy";
@@ -61,6 +62,21 @@ export async function POST(req: Request) {
   });
   if (!target.ok) return err(400, target.reason);
 
+  /**
+   * 临时参数盖在选定的那套配置上，只管这一次 —— 不碰 YAML、不升版本。
+   * 调参要的是"改一个数马上看结果"，而写回 YAML 会把没验证过的参数变成实盘在用的参数。
+   * 改完的完整配置会随报告一起存档（报告里本来就带 config），所以事后能还原。
+   */
+  let config = target.target.config;
+  let label = target.target.label;
+  const ov = b.value.overrides ?? {};
+  if (Object.keys(ov).length > 0) {
+    const r2 = overrideConfigParams(config, ov);
+    if (!r2.ok) return err(400, `临时参数不可用：${r2.reason}`);
+    config = r2.config;
+    label = `${label} · 临时参数 ${describeOverrides(ov)}`;
+  }
+
   // 与参数扫描共用同一把锁：它们抢的是同一个 CPU，分成两把只会让
   // "回测跑着的时候还能开扫描"这种最坏组合合法化
   const lock = tryAcquire("backtest", `${b.value.from} → ${b.value.to}`);
@@ -94,7 +110,7 @@ export async function POST(req: Request) {
       try {
         // 兜住"注册监听之前请求就已经断了"的竞态
         if (req.signal.aborted) abort.aborted = true;
-        line({ phase: "start", from: b.value.from, to: b.value.to, label: target.target.label });
+        line({ phase: "start", from: b.value.from, to: b.value.to, label });
         // generatedAt 由这里注入：重放路径内不许出现 Date.now()，否则同份输入两次跑出
         // 的报告哈希不一致（spec §17 断言 4）
         // 在子进程里跑（lib/ui/heavy-child.ts）：回放是整块 CPU，放在网页进程里
@@ -105,7 +121,7 @@ export async function POST(req: Request) {
           input: {
             from: b.value.from,
             to: b.value.to,
-            config: target.target.config,
+            config,
             initialCash: b.value.initialCash,
             generatedAt: shanghaiTs(),
           },
@@ -129,6 +145,7 @@ export async function POST(req: Request) {
               from: b.value.from, to: b.value.to,
               initialCash: b.value.initialCash,
               metrics: out.report.metrics,
+              label,
               report: out.report,
             });
             w.close();
@@ -136,7 +153,7 @@ export async function POST(req: Request) {
             // 存档失败不该把跑成功的回测变成失败：结果照给，只是没存住
             line({ phase: "archive_failed", reason: (e as Error).message });
           }
-          line({ phase: "done", ok: true, report: out.report, archivedId, label: target.target.label });
+          line({ phase: "done", ok: true, report: out.report, archivedId, label });
         }
       } catch (e) {
         // 取消不是错误：报成失败会让用户以为是自己的策略配置有问题

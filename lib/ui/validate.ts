@@ -124,6 +124,17 @@ export const BacktestRunSchema = z.object({
    * 单票占比算出来是多少。给个默认值等于替用户假设了账户规模。
    */
   initialCash: z.number().positive().finite().max(1e12),
+  /**
+   * 临时参数：只对这一次回测生效，不写回 YAML（见 lib/ui/overrides.ts）。
+   * 只收纯量，与参数扫描同口径；路径与合法性由 overrideConfigParams 判
+   */
+  overrides: z
+    .record(
+      z.string().min(1).max(200).regex(/^[^\s]+$/, "参数路径不能含空格"),
+      z.union([z.number().finite(), z.boolean()])
+    )
+    .refine((o) => Object.keys(o).length <= 20, "临时参数最多 20 条")
+    .optional(),
 });
 
 /**

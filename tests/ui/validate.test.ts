@@ -127,6 +127,15 @@ describe("回测参数", () => {
       BacktestRunSchema.safeParse({ from: "2024-01-01", to: "2024-06-30", initialCash: 1e6 }).success
     ).toBe(true);
   });
+
+  it("回测临时参数：纯量放行，对象/空格路径/超 20 条拒", () => {
+    const base = { from: "2024-01-01", to: "2024-06-30", initialCash: 1e6 };
+    expect(BacktestRunSchema.safeParse({ ...base, overrides: { "a.b": 0.5, c: true } }).success).toBe(true);
+    expect(BacktestRunSchema.safeParse({ ...base, overrides: { "a.b": { x: 1 } } }).success).toBe(false);
+    expect(BacktestRunSchema.safeParse({ ...base, overrides: { "a b": 1 } }).success).toBe(false);
+    const many = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`p${i}`, 1]));
+    expect(BacktestRunSchema.safeParse({ ...base, overrides: many }).success).toBe(false);
+  });
 });
 
 describe("策略参数写回", () => {

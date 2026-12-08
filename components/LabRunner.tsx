@@ -6,6 +6,7 @@ import { BacktestReportView } from "@/components/BacktestReportView";
 import { readNdjson } from "@/components/ndjson";
 import { DateInput } from "@/components/DateInput";
 import { useArchiveRefresh } from "@/components/ArchiveSync";
+import { parseOverrides } from "@/lib/ui/overrides";
 
 /**
  * 回测执行控件。只在回测层就绪时才被渲染（见 lab 页）。
@@ -50,6 +51,10 @@ export function LabRunner({
   // 初始资金没有默认值：它决定手数取整能不能成交、单票占比是多少。
   // 替用户假设账户规模会让成交笔数与占比全都偏。
   const [cash, setCash] = useState("");
+  /** 临时参数原文：只对这一次回测生效，不写回 YAML */
+  const [ovText, setOvText] = useState("");
+  const ov = parseOverrides(ovText);
+  const ovCount = ov.ok ? Object.keys(ov.overrides).length : 0;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [report, setReport] = useState<BacktestReport | null>(null);
@@ -99,6 +104,7 @@ export function LabRunner({
             // 先说清楚跑的是哪一套，再发请求：服务端是按这两个字段挑配置的
             const raw = sel.slice(2);
             const body: Record<string, unknown> = { from, to, initialCash: Number(cash) };
+            if (ov.ok && ovCount > 0) body.overrides = ov.overrides;
             if (sel.startsWith(VARIANT)) body.variantId = raw;
             else {
               const at = raw.lastIndexOf("@");
@@ -216,7 +222,7 @@ export function LabRunner({
         <button
           type="submit"
           className="border border-line-2 rounded-sm px-3 py-1 text-ink-2 hover:text-ink disabled:opacity-40"
-          disabled={busy || !sel || !(Number(cash) > 0)}
+          disabled={busy || !sel || !(Number(cash) > 0) || !ov.ok}
         >
           {busy ? "回放中…" : "开始回测"}
         </button>
@@ -231,6 +237,28 @@ export function LabRunner({
         ) : null}
         {err ? <span className="text-danger">{err}</span> : null}
       </form>
+
+      <details className="text-[11px]" open={ovText !== ""}>
+        <summary className="cursor-pointer text-ink-3 hover:text-ink-2 select-none">
+          临时参数{ovCount > 0 ? `（${ovCount} 条）` : ""} —— 只对这一次回测生效，不改策略文件
+        </summary>
+        <div className="flex flex-col gap-1 mt-1">
+          <textarea
+            value={ovText}
+            onChange={(e) => setOvText(e.target.value)}
+            disabled={busy}
+            rows={3}
+            spellCheck={false}
+            placeholder={"每行一条：参数路径 = 值（数字或 true/false），# 开头为注释\n择时.仓位档位.进攻 = 0.6"}
+            className="num bg-panel-2 border border-line-2 rounded-sm px-2 py-1 text-ink font-mono w-full max-w-xl"
+          />
+          {!ov.ok ? <span className="text-danger">{ov.reason}</span> : (
+            <span className="text-ink-3">
+              路径与上方参数面板一致。改完的完整配置随报告存档；满意了再去参数面板正式写回。
+            </span>
+          )}
+        </div>
+      </details>
 
       <BacktestProgress busy={busy} prog={prog} startedAt={startedAt.current} />
 
