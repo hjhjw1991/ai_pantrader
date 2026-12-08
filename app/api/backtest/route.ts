@@ -1,8 +1,11 @@
 import { err, ok, parseBody } from "@/lib/ui/api";
 import { BacktestRunSchema } from "@/lib/ui/validate";
-import { runBacktestAsync, resolveBacktestTarget, ReplayAborted } from "@/lib/ui/adapters/engines";
+import { resolveBacktestTarget, ReplayAborted, type ReplayProgress } from "@/lib/ui/adapters/engines";
+import { runInChild, type HeavyRequest } from "@/lib/ui/heavy-child";
+import type { Avail } from "@/lib/ui/derive";
+import type { BacktestReport } from "@/lib/contracts/backtest";
 import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
-import { openRead, writeDb } from "@/lib/ui/db";
+import { dbPath, openRead, writeDb } from "@/lib/ui/db";
 import { saveBacktestReport } from "@/lib/ui/mutations";
 import { tryAcquire, release } from "@/lib/ui/heavy";
 import { shanghaiTs } from "@/lib/ui/time";
@@ -94,16 +97,24 @@ export async function POST(req: Request) {
         line({ phase: "start", from: b.value.from, to: b.value.to, label: target.target.label });
         // generatedAt 由这里注入：重放路径内不许出现 Date.now()，否则同份输入两次跑出
         // 的报告哈希不一致（spec §17 断言 4）
-        const out = await runBacktestAsync(db, {
-          from: b.value.from,
-          to: b.value.to,
-          config: target.target.config,
-          initialCash: b.value.initialCash,
-          generatedAt: shanghaiTs(),
+        // 在子进程里跑（lib/ui/heavy-child.ts）：回放是整块 CPU，放在网页进程里
+        // 跑多久整站就卡多久
+        const child = await runInChild<HeavyRequest, ReplayProgress, Avail<{ report: BacktestReport }>>({
+          kind: "backtest",
+          dbPath: dbPath(),
+          input: {
+            from: b.value.from,
+            to: b.value.to,
+            config: target.target.config,
+            initialCash: b.value.initialCash,
+            generatedAt: shanghaiTs(),
+          },
         }, {
           signal: abort,
           onProgress: p => line({ phase: "day", done: p.done, total: p.total, date: p.date }),
         });
+        if (child.kind === "aborted") throw new ReplayAborted(child.done, child.total);
+        const out = child.value;
         if (!out.available) { line({ phase: "error", ok: false, reason: out.reason, needs: out.needs }); }
         else {
           // 先存档再回消息：报告是花了几分钟算出来的，落库失败也要让用户拿到结果，

@@ -1,8 +1,11 @@
 import { err, ok, parseBody } from "@/lib/ui/api";
 import { SweepRunSchema } from "@/lib/ui/validate";
-import { SWEEP_MAX_POINTS, runSweepAsync, ReplayAborted } from "@/lib/ui/adapters/engines";
+import { SWEEP_MAX_POINTS, ReplayAborted, type SweepProgress } from "@/lib/ui/adapters/engines";
+import { runInChild, type HeavyRequest } from "@/lib/ui/heavy-child";
+import type { Avail } from "@/lib/ui/derive";
+import type { SweepReport } from "@/lib/contracts/backtest";
 import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
-import { openRead, writeDb } from "@/lib/ui/db";
+import { dbPath, openRead, writeDb } from "@/lib/ui/db";
 import { saveBacktestReport } from "@/lib/ui/mutations";
 import { tryAcquire, release } from "@/lib/ui/heavy";
 import { shanghaiTs } from "@/lib/ui/time";
@@ -50,7 +53,7 @@ export async function POST(req: Request) {
       ? err(503, `数据库不存在：${r.why.path}`)
       : err(503, `数据库打不开（文件存在）：${r.why.path} —— ${r.why.detail}`);
   }
-  const db = r.db;
+  // 库能打开才往下走；真正读库的是子进程（按 dbPath 自己只读打开）
 
   // 与单次回测共用同一把锁：抢的是同一个 CPU
   const lock = tryAcquire("sweep", `${b.value.from} → ${b.value.to}`);
@@ -83,16 +86,21 @@ export async function POST(req: Request) {
         // 兜住"注册监听之前请求就已经断了"的竞态
         if (req.signal.aborted) abort.aborted = true;
         line({ phase: "start", from: b.value.from, to: b.value.to });
-        const out = await runSweepAsync(db, {
-          from: b.value.from,
-          to: b.value.to,
-          config: cfg.config,
-          initialCash: b.value.initialCash,
-          grid: b.value.grid,
-          axisX: b.value.axisX,
-          axisY: b.value.axisY,
-          // generatedAt 外部注入：重放路径内不许出现 Date.now()（spec §17 断言 4）
-          generatedAt: shanghaiTs(),
+        // 在子进程里跑（lib/ui/heavy-child.ts）：几小时的扫描放在网页进程里，整站卡几小时
+        const child = await runInChild<HeavyRequest, SweepProgress, Avail<{ report: SweepReport }>>({
+          kind: "sweep",
+          dbPath: dbPath(),
+          input: {
+            from: b.value.from,
+            to: b.value.to,
+            config: cfg.config,
+            initialCash: b.value.initialCash,
+            grid: b.value.grid,
+            axisX: b.value.axisX,
+            axisY: b.value.axisY,
+            // generatedAt 外部注入：重放路径内不许出现 Date.now()（spec §17 断言 4）
+            generatedAt: shanghaiTs(),
+          },
         }, {
           signal: abort,
           onProgress: p => line({
@@ -100,6 +108,8 @@ export async function POST(req: Request) {
             day: p.day, days: p.days, date: p.date, params: p.params,
           }),
         });
+        if (child.kind === "aborted") throw new ReplayAborted(child.done, child.total);
+        const out = child.value;
         if (!out.available) { line({ phase: "error", ok: false, reason: out.reason, needs: out.needs }); }
         else {
           let archivedId: string | null = null;
