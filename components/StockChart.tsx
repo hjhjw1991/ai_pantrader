@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CandlestickSeries, HistogramSeries, LineSeries, LineStyle, createChart, createSeriesMarkers,
-  type IChartApi, type ISeriesApi, type SeriesMarker, type Time, type UTCTimestamp,
+  type IChartApi, type IPriceLine, type ISeriesApi, type SeriesMarker, type Time, type UTCTimestamp,
 } from "lightweight-charts";
 import type { ChartData } from "@/lib/ui/adapters/chart";
 import { CHART_EVENT, type ChartRequest } from "@/components/ChartLink";
@@ -50,6 +50,8 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
   const [on, setOn] = useState<Record<Layer, boolean>>({ 交叉: true, 周线: true, 结构位: true, 形态: true, 计划: true });
   const [hover, setHover] = useState<ChartData["bars"][number] | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
+  /** 底图句柄：叠加层 effect 往上面挂东西。换票时随底图一起重建 */
+  const base = useRef<{ chart: IChartApi; candles: ISeriesApi<"Candlestick">; dif: ISeriesApi<"Line"> } | null>(null);
 
   useEffect(() => {
     if (!code) return;
@@ -125,9 +127,41 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     vol.setData(data.bars.map(b => ({ time: toTime(b.date), value: b.vol, color: b.c >= b.o ? "rgba(244,91,91,0.35)" : "rgba(63,178,127,0.35)" })));
 
+    /* ── MACD 窗 ── */
+    const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
+    hist.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.hist, color: m.hist >= 0 ? "rgba(244,91,91,0.6)" : "rgba(63,178,127,0.6)" })));
+    const dif = chart.addSeries(LineSeries, { color: "#e6e9ef", lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, 1);
+    dif.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.dif })));
+    const dea = chart.addSeries(LineSeries, { color: C.warn, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, 1);
+    dea.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.dea })));
+    const panes = chart.panes();
+    if (panes.length > 1) panes[1].setHeight(140);
+
+    const byTime = new Map(data.bars.map(b => [toTime(b.date) as number, b]));
+    chart.subscribeCrosshairMove(p => setHover(p.time === undefined ? null : byTime.get(p.time as number) ?? null));
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, data.bars.length - 160), to: data.bars.length + 4 });
+    base.current = { chart, candles, dif };
+    return () => { base.current = null; el.removeEventListener("wheel", onWheel); chart.remove(); };
+  }, [data]);
+
+  /**
+   * 叠加层（价位线、标记、形态折线）单独一个 effect。
+   *
+   * 以前图层开关、计划价位都在上面那个 effect 的依赖里：勾一下"周线"就整张图
+   * remove() 再 createChart()、六七条序列重新 setData —— 闪一下，而且**缩放和平移位置全丢**，
+   * 拖到半年前看的人被弹回最近 160 根。现在只增删叠加物，底图不动。
+   */
+  useEffect(() => {
+    const b0 = base.current;
+    if (!b0 || !data || data.bars.length === 0) return;
+    const { chart, candles, dif } = b0;
+    const priceLines: IPriceLine[] = [];
+    const extraSeries: ISeriesApi<any>[] = [];
+    const markerPlugins: Array<{ detach: () => void }> = [];
+
     const line = (s: ISeriesApi<any>, price: number | null | undefined, color: string, title: string, style = LineStyle.Dashed) => {
       if (typeof price === "number" && Number.isFinite(price)) {
-        s.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title });
+        priceLines.push(s.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title }));
       }
     };
     if (on.结构位 && data.structure) {
@@ -156,37 +190,33 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
       const pts = [...p.points].sort((a, b) => (a.date < b.date ? -1 : 1));
       poly.setData(pts.map(x => ({ time: toTime(x.date), value: x.price })));
       const last = data.bars[data.bars.length - 1].date;
+      extraSeries.push(poly);
       const neck = chart.addSeries(LineSeries, { color: C.violet, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
       neck.setData([{ time: toTime(pts[0].date), value: p.neckline }, { time: toTime(last), value: p.neckline }]);
+      extraSeries.push(neck);
       for (const x of pts) {
         priceMarkers.push({ time: toTime(x.date), position: p.kind === "M顶" ? "aboveBar" : "belowBar", color: C.violet, shape: "circle", text: x.role });
       }
       if (p.breakDate) priceMarkers.push({ time: toTime(p.breakDate), position: p.kind === "M顶" ? "aboveBar" : "belowBar", color: C.violet, shape: "square", text: "破颈" });
     }
     priceMarkers.sort((a, b) => (a.time as number) - (b.time as number));
-    createSeriesMarkers(candles, priceMarkers);
+    markerPlugins.push(createSeriesMarkers(candles, priceMarkers));
 
-    /* ── MACD 窗 ── */
-    const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, 1);
-    hist.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.hist, color: m.hist >= 0 ? "rgba(244,91,91,0.6)" : "rgba(63,178,127,0.6)" })));
-    const dif = chart.addSeries(LineSeries, { color: "#e6e9ef", lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, 1);
-    dif.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.dif })));
-    const dea = chart.addSeries(LineSeries, { color: C.warn, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }, 1);
-    dea.setData(data.macd.map(m => ({ time: toTime(m.date), value: m.dea })));
     if (on.交叉) {
-      createSeriesMarkers(dif, data.dailyCrosses.map(x => ({
+      markerPlugins.push(createSeriesMarkers(dif, data.dailyCrosses.map(x => ({
         time: toTime(x.date), position: x.kind === "金叉" ? "belowBar" : "aboveBar",
         color: x.kind === "金叉" ? C.up : C.down, shape: x.kind === "金叉" ? "arrowUp" : "arrowDown",
         text: x.aboveZero ? x.kind : "",
-      })), { autoScale: false });   // MACD 窗只有 140px：放大后标记跟着变大，会把刻度撑到几百
+      })), { autoScale: false }));   // MACD 窗只有 140px：放大后标记跟着变大，会把刻度撑到几百
     }
-    const panes = chart.panes();
-    if (panes.length > 1) panes[1].setHeight(140);
 
-    const byTime = new Map(data.bars.map(b => [toTime(b.date) as number, b]));
-    chart.subscribeCrosshairMove(p => setHover(p.time === undefined ? null : byTime.get(p.time as number) ?? null));
-    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, data.bars.length - 160), to: data.bars.length + 4 });
-    return () => { el.removeEventListener("wheel", onWheel); chart.remove(); };
+    return () => {
+      // 底图已被上一个 effect 的清理拆掉时（换票），这些句柄跟着失效，不能再调
+      if (base.current?.chart !== chart) return;
+      for (const m of markerPlugins) m.detach();
+      for (const pl of priceLines) candles.removePriceLine(pl);
+      for (const x of extraSeries) chart.removeSeries(x);
+    };
   }, [data, on, levels]);
 
   const last = data && data.bars.length > 0 ? data.bars[data.bars.length - 1] : null;
