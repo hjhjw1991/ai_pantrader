@@ -2,11 +2,13 @@ import type { Db } from "@/lib/db";
 import { shanghaiTs } from "@/lib/data/clock";
 import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
 import { todaySignalCard } from "@/lib/ui/adapters/engines";
-import { positionsView } from "@/lib/ui/views";
+import { positionAlerts, positionsView } from "@/lib/ui/views";
+import { latestQuotes, watchpool } from "@/lib/ui/queries";
+import { triggerDistance } from "@/lib/ui/derive";
 import { intradayMood } from "@/lib/sentiment/intraday";
 import { detectCrossDayReversal, readReversalContext } from "@/lib/sentiment/reversal";
 import { readStockReversals } from "@/lib/sentiment/stock-reversal";
-import { diffAndNotify, pushNotification } from "@/lib/ui/notify";
+import { diffAndNotify, diffHardLines, pushNotification } from "@/lib/ui/notify";
 import { buildDecisionEntry, logDecision } from "@/lib/ui/decision-log";
 import { syncIntradayWatch, type IntradayWatchSync } from "@/lib/data/intraday-watch";
 
@@ -45,10 +47,11 @@ export async function runSignalWatch(
   }
 
   const moodNotified = moodNotify(db);
+  const triggerNotified = watchTriggerNotify(db);
   const reversalNotified = reversalNotify(db);
   const stockReversalNotified = stockReversalNotify(db);
   return {
-    notified: notified + moodNotified + reversalNotified + stockReversalNotified,
+    notified: notified + moodNotified + reversalNotified + stockReversalNotified + triggerNotified,
     ...(reason !== undefined ? { reason } : {}),
     ...(watch !== undefined ? { watch } : {}),
   };
@@ -209,4 +212,75 @@ function moodNotify(db: Db): number {
     // 情绪算不出来不该挡住档位与候选的通知
   }
   return moodNotified;
+}
+
+/**
+ * 快速报价循环（约 15 秒一拍，lib/data/fast-quote.ts）拉完关注票之后调这里。
+ *
+ * 只做两件"价格一到就该响"的事，不重算信号卡（作战台实测 2~8 秒，15 秒一拍扛不住）：
+ *   1. 持仓硬线：止损 / 灾难位 / 止盈。与 5 分钟那条路共用 signal_state.alert_keys，谁先看到谁响；
+ *   2. 观察池到触发价。
+ * 失败不上抛：报价循环不能因为告警算不出来就停。
+ */
+export function runFastWatch(db: Db): { notified: number } {
+  let notified = 0;
+  try {
+    const cfg = readStrategyConfig();
+    // 轻量版：只算告警，不算盘中情绪/风控占比（那些给页面看，15 秒一拍算不起）。
+    // 有持仓却一只报价都没有时返回 null = 不知道，不是"没有告警"（与 cardNotify 同口径）
+    if (diffHardLines(db, positionAlerts(db, cfg.available ? cfg.config : null))) notified++;
+  } catch { /* 下一拍再算 */ }
+  notified += watchTriggerNotify(db);
+  return { notified };
+}
+
+/**
+ * 观察池的票跌到触发价（回踩低吸的买点）。以前只在页面上标"可买（到触发价）"，
+ * 人不盯着屏幕就错过了 —— 这正是观察池存在的意义。
+ *
+ * warn 级（要求动作：去券商挂单），每票每天最多一次。只认**今天**的报价：
+ * 开盘前最新价还是昨天的，拿它判"到价"等于用昨天的价格叫人今天下单。
+ */
+function watchTriggerNotify(db: Db): number {
+  try {
+    const ts = shanghaiTs();
+    const day = ts.slice(0, 10);
+    let n = 0;
+    // 不走 watchpoolView：那个还要算盘中情绪和名称，给页面用的；这里每 15 秒一次只要价格
+    const rows = watchpool(db);
+    const quotes = latestQuotes(db, rows.map(r => r.code));
+    for (const row of rows) {
+      const quote = quotes.get(row.code) ?? null;
+      if (quote === null || row.triggerPx === null) continue;
+      if (!triggerDistance(quote.price, row.triggerPx).reached) continue;
+      if (quote.ts.slice(0, 10) !== day) continue;
+      const triggerPx = row.triggerPx;
+      const w = {
+        row: { ...row, triggerPx }, quote, name: row.name,
+        inconsistent: row.stopPx !== null && row.stopPx >= triggerPx,
+      };
+      const name = w.name ?? "";
+      const dedupeKey = `wp_trigger:${day}:${w.row.code}`;
+      const sent = pushNotification(db, {
+        kind: "watch_trigger", severity: "warn",
+        title: `到触发价 ${w.row.code} ${name}`.trim(),
+        body: `现价 ${w.quote.price.toFixed(2)} ≤ 触发价 ${w.row.triggerPx.toFixed(2)}`
+          + (w.row.stopPx !== null ? `，止损 ${w.row.stopPx.toFixed(2)}` : "")
+          + (w.inconsistent ? "（注意：止损不低于触发价，这单一开就在止损下方）" : "")
+          + "。在券商 App 里挂单，成交后回来回填。",
+        dedupeKey,
+      });
+      if (sent) {
+        n++;
+        logDecision(db, buildDecisionEntry({
+          ts, event: "watch_trigger", code: w.row.code, name: w.name ?? undefined,
+          detail: `现价 ${w.quote.price} ≤ 触发价 ${w.row.triggerPx}`,
+          severity: "warn", notified: true, dedupeKey,
+        }));
+      }
+    }
+    return n;
+  } catch {
+    return 0;
+  }
 }

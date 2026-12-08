@@ -6,6 +6,7 @@ import { createScheduler, type Scheduler, type SchedulerEvent } from "@/lib/data
 import { keepAwake, type KeepAwakeHandle } from "@/lib/platform/keepawake";
 import { awakeWindows, hmToMinutes } from "@/lib/data/schedule";
 import { shanghaiTs } from "@/lib/data/clock";
+import { createFastQuoteLoop, FAST_QUOTE_DEFAULT_MS } from "@/lib/data/fast-quote";
 
 /**
  * 采集自启。这是"只要运行过这个量化系统，就会自动唤起数据采集"的落点。
@@ -19,7 +20,7 @@ import { shanghaiTs } from "@/lib/data/clock";
  * 而且 CI 里绝不能真去打网络。
  */
 
-let singleton: { scheduler: Scheduler; awake: { stop(): void } } | null = null;
+let singleton: { scheduler: Scheduler; awake: { stop(): void }; fast: { stop(): void } | null } | null = null;
 
 export interface AutostartResult {
   started: boolean;
@@ -105,6 +106,20 @@ export interface AutostartOpts {
   weeklyReview?: (db: Db, from: string, to: string) => { stats: { settled: number }; notified: boolean };
   /** 夜间派生表重建，同样由组装根注入。不给则夜间 job 统计里记 derivedSkipped */
   buildDerived?: (db: Db, date: string) => Record<string, number>;
+  /** 快速报价循环每拍之后的告警（硬线、到触发价），同样由组装根注入。见 lib/data/fast-quote.ts */
+  fastWatch?: (db: Db) => { notified: number };
+}
+
+/**
+ * 快速报价间隔。PANTRADER_FAST_QUOTE_MS=0 关掉（回到只有 5 分钟全市场快照的旧行为）；
+ * 下限 5 秒：再密对免费源不友好，告警也不会因此更有用。
+ */
+export function fastQuoteMs(env: Record<string, string | undefined>): number {
+  const raw = env.PANTRADER_FAST_QUOTE_MS;
+  if (raw === undefined || raw.trim() === "") return FAST_QUOTE_DEFAULT_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(5_000, Math.round(n));
 }
 
 export function startAutostart(
@@ -144,12 +159,35 @@ export function startAutostart(
   // 只在采集时段内申请防休眠，不整天吊着不让机器睡；每个时段到了都重新申请
   const awake = startAwakeGuard();
 
-  singleton = { scheduler, awake };
+  // 关注票快速报价：共用 tencent 客户端（同一个限速桶），见 lib/data/fast-quote.ts
+  let fast: { stop(): void } | null = null;
+  const fastMs = fastQuoteMs(env);
+  if (fastMs > 0) {
+    const loop = createFastQuoteLoop({
+      db, client: clients.tencent, everyMs: fastMs,
+      ...(opts.fastWatch ? { onQuotes: opts.fastWatch } : {}),
+      // 只记有事的拍：每 15 秒一行"拉了 30 只"会把日志淹掉
+      onTick: t => {
+        if (t.ran && ((t.notified ?? 0) > 0 || (t.failedBatches ?? 0) > 0)) {
+          console.log(`[候潮 ${shanghaiTs()}] 快速报价 ${t.written}/${t.codes} 只`
+            + ((t.failedBatches ?? 0) > 0 ? `，失败批次 ${t.failedBatches}` : "")
+            + ((t.notified ?? 0) > 0 ? `，发出通知 ${t.notified} 条` : ""));
+        } else if (!t.ran && t.reason?.startsWith("出错")) {
+          console.warn(`[候潮 ${shanghaiTs()}] 快速报价${t.reason}`);
+        }
+      },
+    });
+    loop.start();
+    fast = loop;
+  }
+
+  singleton = { scheduler, awake, fast };
   return { started: true, reason: "采集器已启动（进程内调度，跨平台）", scheduler };
 }
 
 export function stopAutostart(): void {
   singleton?.scheduler.stop();
   singleton?.awake.stop();
+  singleton?.fast?.stop();
   singleton = null;
 }

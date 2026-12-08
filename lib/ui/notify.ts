@@ -173,6 +173,52 @@ export function alertIdentity(a: { code: string; line: string; level?: string })
 }
 
 /**
+ * 有上次没有的具体告警（身份差集非空）才响。
+ *
+ * 去重键 = 当天 + **新增的那几条**：
+ *   - 一直挂着的告警不会重发（它不在"新增"里，跨天也一样 —— 告警是状态）；
+ *   - 破位 → 回到线上 → 当天再破，不重发：15 秒一拍时价格在止损线附近来回抖是常态，
+ *     每抖一次响一次等于刷屏；
+ *   - 第二天再破会再响一次。
+ * 以前键是"整个告警集合"且不含日期：某条告警恢复后过几天再破，集合与当初相同，
+ * 唯一索引把这次通知静默吞掉了 —— 真破位收不到提醒。
+ */
+function notifyNewHardLines(db: Db, prevKeys: string, identities: string[]): boolean {
+  const prevSet = new Set(prevKeys.split(",").filter(Boolean));
+  const added = identities.filter(k => !prevSet.has(k));
+  if (added.length === 0) return false;
+  return pushNotification(db, {
+    kind: "hard_line", severity: "critical",
+    title: `硬线告警 ${identities.length} 条`,
+    body: `新增：${added.join(" / ")}。持仓触及止损或灾难位，纪律优先于当下的盘面感觉。`,
+    dedupeKey: `hardline:${shanghaiTs().slice(0, 10)}:${added.join(",")}`,
+  });
+}
+
+/**
+ * 只比对硬线告警（快速报价循环用，约 15 秒一拍，见 lib/data/fast-quote.ts）。
+ *
+ * 与 diffAndNotify 读写**同一份** signal_state.alert_keys：哪条路先看到新告警哪条路响，
+ * 另一条路随后看到的是"已知告警"，不会重发。只改告警两列，不碰档位与候选 ——
+ * 那两项要信号卡才算得出来，这条快路径不算卡。
+ *
+ * - alerts 为 null（不知道，比如持仓一只报价都没有）：什么都不改；
+ * - 还没有任何状态（系统第一次跑）：不建状态、不响 —— 由 5 分钟那条路建，与"首次不通知"同口径。
+ */
+export function diffHardLines(
+  db: Db,
+  alerts: Array<{ code: string; line: string; level?: string }> | null
+): boolean {
+  if (alerts === null) return false;
+  const prev = readSignalState(db);
+  if (prev === null) return false;
+  const identities = [...new Set(alerts.map(alertIdentity))].sort();
+  db.prepare(`UPDATE signal_state SET ts = ?, alert_count = ?, alert_keys = ? WHERE id = 1`)
+    .run(shanghaiTs(), identities.length, identities.join(","));
+  return notifyNewHardLines(db, prev.alertKeys ?? "", identities);
+}
+
+/**
  * 比对信号卡与上次状态，把变化写成通知与决策日志。
  *
  * 通知按级别：
@@ -280,26 +326,18 @@ export function diffAndNotify(
    * 同一条告警全生命周期只响一次。告警数变多但都是老面孔（比如某票报价恢复）→ 不响。
    * 传数字的老调用维持原数量比较，仅为兼容。
    */
-  const hardLineHit = alerts !== null && (isList
-    ? identities.some(k => !(prev.alertKeys ?? "").split(",").includes(k))
-    : next.alertCount > prev.alertCount);
-  if (hardLineHit) {
-    const added = isList
-      ? identities.filter(k => !(prev.alertKeys ?? "").split(",").includes(k))
-      : [];
-    const detail = added.length > 0
-      ? `新增：${added.join(" / ")}。`
-      : "";
-    if (pushNotification(db, {
-      kind: "hard_line", severity: "critical",
-      title: `硬线告警 ${next.alertCount} 条`,
-      body: `${detail}持仓触及止损或灾难位，纪律优先于当下的盘面感觉。`,
-      // 不含日期：同一批告警不会因为跨天、报价恢复就被当成新事件重发。
-      // 身份集合本身参与键，新增了不同告警时能再次响。
-      dedupeKey: isList
-        ? `hardline:${identities.join(",")}`
-        : `hardline:${day}:${next.alertCount}`,
-    })) fired.push("hard_line");
+  if (alerts !== null) {
+    if (isList) {
+      if (notifyNewHardLines(db, prev.alertKeys ?? "", identities)) fired.push("hard_line");
+    } else if (next.alertCount > prev.alertCount) {
+      // 传数字的老调用：维持原数量比较，仅为兼容
+      if (pushNotification(db, {
+        kind: "hard_line", severity: "critical",
+        title: `硬线告警 ${next.alertCount} 条`,
+        body: "持仓触及止损或灾难位，纪律优先于当下的盘面感觉。",
+        dedupeKey: `hardline:${day}:${next.alertCount}`,
+      })) fired.push("hard_line");
+    }
   }
 
   return fired.length === 0 ? [] : recentNotifications(db, 0, fired.length);

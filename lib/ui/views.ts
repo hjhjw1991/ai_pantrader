@@ -66,6 +66,11 @@ export function relStrength(
    * 会凭空算出"跑赢/跑输"。日期对不上就如实给 null。
    */
   if (!q.ts || !market.ts || q.ts.slice(0, 10) !== market.ts.slice(0, 10)) return null;
+  /**
+   * 个股报价可能来自快速报价（quote_live，十几秒前），市场均值来自最近一轮全市场快照
+   * （最多约 5 分钟前）。两边都是"相对昨收的当日累计涨幅"，差几分钟的时点只会让差值
+   * 略有偏移，不会改变方向性的结论，所以不为此丢掉更及时的个股价格。
+   */
   return pct - market.avgPct;
 }
 
@@ -111,6 +116,36 @@ function toAccountRules(raw: Record<string, unknown> | undefined): AccountRules 
   return Object.keys(out).length ? out : undefined;
 }
 
+/**
+ * 规则按 YAML 里实际存在的账户构建，不预设任何账户名。
+ * 用户改了账户名或加了账户，这里自动跟上；写死键名会让硬线告警静默失效
+ */
+function buildAccountRules(cfg: StrategyConfig | null): Record<string, ReturnType<typeof toAccountRules>> {
+  const rules: Record<string, ReturnType<typeof toAccountRules>> = {};
+  for (const [acct, raw] of Object.entries(accountRules(cfg))) rules[acct] = toAccountRules(raw);
+  return rules;
+}
+
+/**
+ * 只算硬线告警（快速报价循环每 15 秒一次，见 lib/plan/watch.ts runFastWatch）。
+ *
+ * 与 positionsView 的 alerts 是同一套输入、同一个 hardLineAlerts —— 只是不算盘中情绪、
+ * 名称、风控占比：那些是给页面看的，告警用不上，每 15 秒在全市场快照上重算一遍纯属浪费。
+ *
+ * alerts 为 null = 不知道：有持仓却一只报价都没有（数据还没到），不能当成"没有告警"。
+ */
+export function positionAlerts(
+  db: Db, cfg: StrategyConfig | null
+): Array<{ code: string; line: string; level: string }> | null {
+  const pos = positions(db);
+  const quotes = latestQuotes(db, [...new Set(pos.map(p => p.code))]);
+  if (pos.length > 0 && pos.every(p => !quotes.has(p.code))) return null;
+  return hardLineAlerts(
+    pos.map(p => ({ position: p, price: quotes.get(p.code)?.price ?? null, stopPx: p.stopPx })),
+    buildAccountRules(cfg) as Parameters<typeof hardLineAlerts>[1]
+  );
+}
+
 export function positionsView(db: Db, cfg: StrategyConfig | null): PositionsView {
   const pos = positions(db);
   const codes = [...new Set(pos.map((p) => p.code))];
@@ -137,11 +172,7 @@ export function positionsView(db: Db, cfg: StrategyConfig | null): PositionsView
     };
   });
 
-  // 规则按 YAML 里实际存在的账户构建，不预设任何账户名。
-  // 用户改了账户名或加了账户，这里自动跟上；写死键名会让硬线告警静默失效
-  const rawRules = accountRules(cfg);
-  const rules: Record<string, ReturnType<typeof toAccountRules>> = {};
-  for (const [acct, raw] of Object.entries(rawRules)) rules[acct] = toAccountRules(raw);
+  const rules = buildAccountRules(cfg);
 
   return {
     rows,

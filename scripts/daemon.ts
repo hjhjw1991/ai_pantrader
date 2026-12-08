@@ -34,7 +34,7 @@ import { closeDaemonLog, openDaemonLog } from "@/lib/data/daemon-log";
 import { currentPlatform } from "@/lib/platform/keepawake";
 import { acquireLock, isAlive, releaseLock } from "@/lib/platform/singleton";
 import { runPreopenPlan } from "@/lib/plan/preopen";
-import { runSignalWatch } from "@/lib/plan/watch";
+import { runFastWatch, runSignalWatch } from "@/lib/plan/watch";
 import { runWeeklyReview } from "@/lib/plan/review";
 import { runNightlyDerived } from "@/lib/plan/derived";
 // CLI 不读 .env.local（只有 next 会读），这里补上，免得在默认目录上新建/操作一个空库
@@ -72,7 +72,7 @@ healAdjFactors();
 // 组装根：把盘前计划的实现注进采集层。lib/data 自己不反向依赖上层（见 JobDeps.planPreopen）
 const r = startAutostart(process.env, {
   planPreopen: runPreopenPlan, signalWatch: runSignalWatch, weeklyReview: runWeeklyReview,
-  buildDerived: runNightlyDerived,
+  buildDerived: runNightlyDerived, fastWatch: runFastWatch,
 });
 console.log(
   `[候潮 daemon] 平台=${currentPlatform()} pid=${process.pid} ` +

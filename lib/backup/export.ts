@@ -163,6 +163,9 @@ export const EPHEMERAL_TABLES = [
    * 而因子要重新打 5,888 次新浪；换机后到下一次刷新之间，多周期指标全是空的。
    */
   "sw_industry_span",
+  // 关注票的"现在多少钱"，每票一行、十几秒覆盖一次（migration 037）。
+  // 不是历史：历史在 quote_snapshot 里（那张表进备份）。搬过去的只会是过期价格
+  "quote_live",
 ];
 
 function sha256File(p: string): string {

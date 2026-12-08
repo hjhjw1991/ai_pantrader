@@ -331,7 +331,44 @@ export function latestQuotes(db: Db, codes: string[]): Map<string, Quote> {
       amplitude: r.amplitude === null ? NaN : Number(r.amplitude),
     });
   }
+  overlayLiveQuotes(db, codes, m);
   return m;
+}
+
+/**
+ * 关注票的快速报价（quote_live，盘中约 15 秒一拍，见 lib/data/fast-quote.ts）比全市场快照更新时，
+ * 用它盖掉快照价 —— 持仓浮盈亏、距止损、到触发价、硬线告警都跟着变及时。
+ *
+ * 只在**更新**时盖：收盘后快照（15:05）比最后一拍快速报价晚，就仍用快照。
+ * 坏行（价格 null/0）跳过，退回快照价，与上面同一条规则。
+ * 表不存在（迁移 037 之前的库）时什么都不做，行为与以前一致。
+ */
+const liveTableSeen = new WeakSet<object>();
+function overlayLiveQuotes(db: Db, codes: string[], m: Map<string, Quote>): void {
+  if (!liveTableSeen.has(db)) {
+    const has = db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'quote_live'"
+    ).get() !== undefined;
+    if (!has) return;
+    liveTableSeen.add(db);   // 表只会出现不会消失，同一连接见过一次就不再查
+  }
+  const rows = db.prepare(
+    `SELECT code, ts, price, pct, turnover, amplitude FROM quote_live
+      WHERE code IN (${placeholders(codes.length)})`
+  ).all(...codes) as Array<Record<string, unknown>>;
+  for (const r of rows) {
+    const price = r.price === null ? NaN : Number(r.price);
+    if (!Number.isFinite(price) || price <= 0) continue;
+    const code = r.code as string, ts = r.ts as string;
+    const cur = m.get(code);
+    if (cur && cur.ts >= ts) continue;
+    m.set(code, {
+      code, ts, price,
+      pct: r.pct === null ? NaN : Number(r.pct),
+      turnover: r.turnover === null ? NaN : Number(r.turnover),
+      amplitude: r.amplitude === null ? NaN : Number(r.amplitude),
+    });
+  }
 }
 
 export function dailyBars(db: Db, code: string, n: number): DailyBar[] {
