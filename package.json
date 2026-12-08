@@ -45,6 +45,7 @@
     "backtest:tearsheet": "tsx scripts/backtest-tearsheet.ts",
     "backtest:walkforward": "tsx scripts/backtest-walkforward.ts",
     "backtest:cost-stress": "tsx scripts/backtest-cost-stress.ts",
+    "backtest:exit-timing": "tsx scripts/backtest-exit-timing.ts",
     "shadow:switch": "tsx scripts/shadow-switch.ts",
     "shadow:resettle": "tsx scripts/shadow-resettle.ts",
     "parity": "tsx scripts/parity.ts",
