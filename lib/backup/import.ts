@@ -49,6 +49,7 @@ const TABLES: TableSpec[] = [
   { name: "watchpool",        pk: ["code"] },
   { name: "prediction",       pk: ["id"] },
   { name: "outcome",          pk: ["pred_id"] },
+  { name: "outcome_revision", pk: ["pred_id", "revised_at", "reason"] },
   { name: "advisor_output",   pk: ["ts", "code", "slot"] },
   { name: "account",          pk: ["id"] },
   { name: "position",         pk: ["account_id", "code"] },

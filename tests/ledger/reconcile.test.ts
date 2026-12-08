@@ -498,6 +498,15 @@ describe("ledger/reconcile 复权基准重结", () => {
     expect(resettlePriceBasis(db, "2026-08-12T01:00:00.000Z", NO_TIMEOUT)).toBe(0);
     const again = db.prepare("SELECT settled_at FROM outcome WHERE pred_id='rp1'").get() as any;
     expect(again.settled_at).toBe("2026-08-11T01:00:00.000Z");
+
+    // 覆盖前的旧值留痕（038）：只有真改写的那一次留一条，幂等那次不留
+    const revs = db.prepare("SELECT * FROM outcome_revision WHERE pred_id='rp1'").all() as any[];
+    expect(revs).toHaveLength(1);
+    expect(revs[0]).toMatchObject({ reason: "price_basis", revised_at: "2026-08-11T01:00:00.000Z" });
+    const old = JSON.parse(revs[0].old_json);
+    expect(old.actual_pct).toBe(800);
+    expect(old.entry_px).toBe(10);
+    expect(old.attribution).toBe("D5 旧口径");
   });
 });
 

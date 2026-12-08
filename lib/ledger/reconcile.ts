@@ -1,3 +1,4 @@
+import { recordOutcomeRevision } from "@/lib/ledger/revision";
 import type { Db } from "@/lib/db";
 import type { Action, ErrorType, Outcome, Phase, Prediction, Verdict } from "@/lib/contracts";
 import {
@@ -902,6 +903,7 @@ export function voidLateSettled(db: Db, now: string = new Date().toISOString()):
       const base = baseTradingDay(db, p);
       const fillDay = base === null ? null : tradingDayOffset(db, base, TRIGGER_WINDOW_DAYS);
       if (fillDay === null || !isLateDecision(p.ts, fillDay)) continue;
+      recordOutcomeRevision(db, p.id, "void_late", now);
       n += up.run(voidOutcome(p, fillDay, now).attribution, now, p.id).changes;
     }
   })();
@@ -944,6 +946,7 @@ export function markDirtySettled(db: Db, now: string = new Date().toISOString())
       const kind = settleOne(db, p, { now }).facts?.exit.kind ?? "期满";
       const reason = isDirtyOutcome(o.actual_pct, p.evalHorizon, label, kind);
       if (reason == null) continue;
+      recordOutcomeRevision(db, p.id, "dirty", now);
       n += up.run(reason, `；复权脏数据已隔离，不进胜率/盈亏比（${reason}）`, p.id).changes;
     }
   })();
@@ -999,6 +1002,7 @@ export function resettleStoppedOut(
       if (!old) continue;
       if (sameNum(old.actual_pct, o.actualPct) && sameNum(old.mfe_pct, o.mfePct)
         && sameNum(old.mae_pct, o.maePct)) continue;
+      recordOutcomeRevision(db, p.id, "stopped_out", now);
       n += up.run(o.verdict, o.actualPct, o.mfePct, o.maePct, o.attribution, o.settledAt, p.id).changes;
     }
   })();
@@ -1063,6 +1067,7 @@ export function resettlePriceBasis(
         && sameNum(old.mfe_pct, o.mfePct)
         && sameNum(old.mae_pct, o.maePct)
         && sameNum(old.entry_px, o.entryPx)) continue;
+      recordOutcomeRevision(db, p.id, "price_basis", now);
       n += up.run(
         o.verdict, o.actualPct, o.dirtyReason ?? null, o.mfePct, o.maePct,
         o.entryPx, o.entryDate, o.triggered == null ? null : o.triggered ? 1 : 0,
