@@ -10,27 +10,38 @@ import type { HeavyRequest } from "@/lib/ui/heavy-child";
 
 const signal = { aborted: false };
 const send = (m: unknown) => { if (process.send) process.send(m); };
+/**
+ * 最后一条消息要等它真的写出去再断开通道：process.send 是异步的，几十 KB 的报告
+ * 超过管道缓冲，紧跟着 disconnect 可能把它截掉 —— 父进程就会把跑完的回测报成"异常退出"。
+ */
+const sendLast = (m: unknown) => new Promise<void>(res => {
+  if (!process.send) return res();
+  process.send(m, undefined, {}, () => res());
+});
 
-async function run(req: HeavyRequest): Promise<void> {
-  const db = new Database(req.dbPath, { readonly: true, fileMustExist: true });
-  db.pragma("busy_timeout = 3000");
+async function run(req: HeavyRequest): Promise<unknown> {
+  let db: Database.Database | null = null;
   try {
+    db = new Database(req.dbPath, { readonly: true, fileMustExist: true });
+    db.pragma("busy_timeout = 3000");
     const value = req.kind === "backtest"
       ? await runBacktestAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) })
       : await runSweepAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) });
-    send({ type: "result", value });
+    return { type: "result", value };
   } catch (e) {
-    if (e instanceof ReplayAborted) send({ type: "aborted", done: e.done, total: e.total });
-    else send({ type: "error", message: (e as Error).message });
+    if (e instanceof ReplayAborted) return { type: "aborted", done: e.done, total: e.total };
+    return { type: "error", message: (e as Error).message };
   } finally {
-    db.close();
+    db?.close();
   }
 }
 
 process.on("message", (m: { type: string; request?: HeavyRequest }) => {
   if (m.type === "abort") { signal.aborted = true; return; }
   if (m.type === "run" && m.request) {
-    run(m.request).finally(() => process.disconnect?.());
+    run(m.request)
+      .then(sendLast)
+      .finally(() => process.disconnect?.());
   }
 });
 // 父进程没了（网页重启）就跟着退，不留孤儿跑几小时的扫描

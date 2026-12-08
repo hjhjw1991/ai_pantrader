@@ -42,3 +42,10 @@ describe("runInChild：重活放子进程跑", () => {
     await expect(runInChild({ mode: "crash" }, opts)).rejects.toThrow(/code=3.*boom stack/s);
   });
 });
+
+describe("真实 scripts/heavy-worker.ts", () => {
+  it("能在 tsx 下加载（路径别名可用），库打不开时如实回报错误而不是异常退出", async () => {
+    const p = runInChild({ kind: "backtest", dbPath: "/nonexistent/pt.db", input: {} }, { pollMs: 20 });
+    await expect(p).rejects.toThrow(/nonexistent|unable to open|directory does not exist/i);
+  }, 30_000);
+});
