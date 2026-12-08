@@ -210,12 +210,12 @@ describe("ledger/reconcile 结算", () => {
     expect(NEUTRAL_BAND_PCT[1]).toBeLessThan(NEUTRAL_BAND_PCT[30]);
   });
 
-  it("settleOne 记录破止损与破位日期，供归因用", () => {
+  it("settleOne 记录破止损与破位日期（收盘破位那天），供归因用", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", c: 9.5, l: 9.4 },
-      { date: "2026-08-05", c: 9.2, l: 8.8 },
-      { date: "2026-08-10", c: 9.0, l: 9.0 },
+      { date: "2026-08-05", c: 8.9, l: 8.8 },
+      { date: "2026-08-10", c: 9.0, h: 9.1, l: 9.0 },
     ]);
     const p = mkPred({ id: "st1", stopPx: 9, evalHorizon: 5, validUntil: "2026-08-10" });
     const att = settleOne(db, p, NO_TIMEOUT);
@@ -224,50 +224,108 @@ describe("ledger/reconcile 结算", () => {
     expect(att.facts!.stopBreachDate).toBe("2026-08-05");
   });
 
-  it("破止损按止损价离场，不按 horizon 末收盘硬扛", () => {
+  it("收盘破止损按当日收盘价离场，不按 horizon 末收盘硬扛", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },                          // 基准
       { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },       // 入场日：够到买点 10，成交 10
-      { date: "2026-08-05", c: 9.2, o: 9.2, h: 9.5, l: 8.5 }, // 破止损 9
-      { date: "2026-08-06", c: 8.0 },
-      { date: "2026-08-07", c: 7.0 },
-      { date: "2026-08-10", c: 6.0 },                         // horizon 末：一路跌到 6
+      { date: "2026-08-05", c: 9.0, o: 9.2, h: 9.5, l: 8.5 }, // 收盘 9 ≤ 止损 9
+      { date: "2026-08-06", c: 8.0, h: 8.2 },
+      { date: "2026-08-07", c: 7.0, h: 7.2 },
+      { date: "2026-08-10", c: 6.0, h: 6.2 },                 // horizon 末：一路跌到 6
     ]);
     const p = mkPred({ id: "st2", stopPx: 9, evalHorizon: 5, validUntil: "2026-08-10" });
     const att = settleOne(db, p, NO_TIMEOUT);
     expect(att.ok).toBe(true);
-    // 止损口径：-10%（9 离场）；硬扛口径：-40%（6 离场）。账本必须记前者
+    // 止损口径：-10%（收盘 9 离场）；硬扛口径：-40%（6 离场）。账本必须记前者
     expect(att.facts!.exit).toMatchObject({ kind: "止损", px: 9, date: "2026-08-05" });
     expect(att.outcome!.actualPct).toBeCloseTo(-10, 6);
-    // 不利偏移也就到止损为止，不是 -40%
-    expect(att.outcome!.maePct).toBeCloseTo(-10, 6);
+    // 收盘才离场：当天盘中最低 8.5 是持仓经历过的，算进 MAE；之后的 6 不算
+    expect(att.outcome!.maePct).toBeCloseTo(-15, 6);
+    expect(att.outcome!.attribution).toContain("收盘破止损");
   });
 
-  it("跳空低开已在止损线下时按开盘价离场 —— 拿不到止损价那个价", () => {
+  it("止损看收盘价：盘中跌破又收回止损线上方不算", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
-      { date: "2026-08-05", c: 8.8, o: 8.5, h: 9.0, l: 8.4 }, // 开盘 8.5 已在止损 9 之下
-      { date: "2026-08-10", c: 8.0 },
+      { date: "2026-08-05", c: 9.4, o: 9.6, h: 9.7, l: 8.5 },  // 盘中 8.5 破 9，收 9.4
+      { date: "2026-08-10", c: 9.6, h: 9.7, l: 9.5 },
     ]);
     const att = settleOne(db, mkPred({ id: "st3", stopPx: 9, validUntil: "2026-08-10" }), NO_TIMEOUT);
-    expect(att.facts!.exit).toMatchObject({ kind: "止损", px: 8.5, date: "2026-08-05" });
-    expect(att.outcome!.actualPct).toBeCloseTo(-15, 6);
-    expect(att.outcome!.attribution).toContain("跳空低开");
+    expect(att.facts!.stopBreached).toBe(false);
+    expect(att.facts!.exit).toMatchObject({ kind: "期满", date: "2026-08-10" });
+    expect(att.outcome!.actualPct).toBeCloseTo(-4, 6);
   });
 
-  it("止损当天破位之后才涨到的价不算进 MFE —— 那时已经离场了", () => {
+  it("跳空低开、收盘仍在止损下 → 按收盘价离场，不按开盘价", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
-      // 开盘 9.8（未跳空）→ 盘中砸到 8.5 触发止损 → 尾盘拉到 12
-      { date: "2026-08-05", c: 11.5, o: 9.8, h: 12, l: 8.5 },
-      { date: "2026-08-10", c: 11 },
+      { date: "2026-08-05", c: 8.8, o: 8.5, h: 9.0, l: 8.4 },
+      { date: "2026-08-10", c: 8.0, h: 8.1 },
     ]);
     const att = settleOne(db, mkPred({ id: "st4", stopPx: 9, validUntil: "2026-08-10" }), NO_TIMEOUT);
-    expect(att.facts!.exit.px).toBe(9);
-    // 当天最高 12 是止损打出来之后的事。算进去就是 +20%，纯属虚构
-    expect(att.outcome!.mfePct).toBeCloseTo(1, 6);
+    expect(att.facts!.exit).toMatchObject({ kind: "止损", px: 8.8, date: "2026-08-05" });
+    expect(att.outcome!.actualPct).toBeCloseTo(-12, 6);
+  });
+
+  it("收盘破止损当天一字跌停卖不出 → 顺延到跌停板打开那天开盘离场", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 9.09 },                         // 一字跌停，收盘 9.09 ≤ 9.5
+      { date: "2026-08-06", c: 8.6, o: 8.5, h: 9.0, l: 8.3 },  // 打开：开盘 8.5 卖出
+      { date: "2026-08-07", c: 8.6, h: 8.7 },
+      { date: "2026-08-10", c: 8.6, h: 8.7 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "st5", stopPx: 9.5, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.facts!.stopBreachDate).toBe("2026-08-05");
+    expect(att.facts!.exit).toMatchObject({ kind: "止损", px: 8.5, date: "2026-08-06" });
+    expect(att.outcome!.actualPct).toBeCloseTo(-15, 6);
+    expect(att.outcome!.attribution).toContain("一字跌停");
+  });
+
+  it("连续一字跌停、跌停板还没打开 → 先不结算，不编一个价", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 9.09 },
+      { date: "2026-08-06", c: 8.18 },
+      { date: "2026-08-07", c: 7.36 },
+      { date: "2026-08-10", c: 6.62 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "st6", stopPx: 9.5, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.ok).toBe(false);
+    expect(att.reason).toBe("卖出顺延中");
+  });
+
+  it("期满日一字跌停 → 顺延到跌停板打开那天开盘", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 10.1, h: 10.2 },
+      { date: "2026-08-06", c: 10.1, h: 10.2 },
+      { date: "2026-08-07", c: 10.1, h: 10.2 },
+      { date: "2026-08-10", c: 9.09 },                         // 期满日一字跌停
+      { date: "2026-08-11", c: 9.0, o: 8.8, h: 9.2, l: 8.7 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "st7", stopPx: null, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.facts!.exit).toMatchObject({ kind: "期满", px: 8.8, date: "2026-08-11" });
+    expect(att.outcome!.actualPct).toBeCloseTo(-12, 6);
+  });
+
+  it("止损日整根 K 线算进 MFE —— 收盘才离场，盘中的高低都是持仓经历", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 8.9, o: 9.8, h: 10.5, l: 8.5 },
+      { date: "2026-08-10", c: 11, h: 11.2 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "st8", stopPx: 9, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    expect(att.facts!.exit.px).toBe(8.9);
+    expect(att.outcome!.mfePct).toBeCloseTo(5, 6);
+    // 之后涨到 11.2 是离场之后的事，不算
+    expect(att.outcome!.maePct).toBeCloseTo(-15, 6);
   });
 
   it("持仓期内除权（10 送 10）原始价腰斩不算破止损 —— 止损价按决策日牌面，跨除权要换后复权比", () => {
@@ -299,6 +357,42 @@ describe("ledger/reconcile 结算", () => {
     expect(att.facts!.exit).toMatchObject({ kind: "止盈", date: "2026-08-06" });
     expect(att.facts!.exit.px).toBeCloseTo(11, 6);
     expect(att.outcome!.actualPct).toBeCloseTo(10, 6);
+  });
+
+  it("evalHorizon = 1 的盘中成交：base+1 就是成交日，当天卖不了 → 次日收盘期满（T+1）", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 10.5, h: 10.6, l: 10.2 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "h1", stopPx: null, evalHorizon: 1, validUntil: "2026-08-04" }), NO_TIMEOUT);
+    expect(att.ok).toBe(true);
+    expect(att.facts!.exit).toMatchObject({ kind: "期满", date: "2026-08-05", px: 10.5 });
+  });
+
+  it("时间止损从买入算：盘中成交 maxHold = 2 → 成交日 + 次日，次日收盘了结", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
+      { date: "2026-08-05", c: 10.3, h: 10.4 },
+      { date: "2026-08-06", c: 10.6, h: 10.7 },
+      { date: "2026-08-10", c: 11, h: 11.1 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "mh2", stopPx: null, validUntil: "2026-08-10" }), { maxHoldDays: 2 });
+    expect(att.facts!.exit).toMatchObject({ kind: "时限", date: "2026-08-05" });
+  });
+
+  it("一字跌停日够不到止盈 —— 全天封死，止盈单成交不了", () => {
+    seedDaily(db, "300502", [
+      { date: "2026-08-03", c: 10 },
+      { date: "2026-08-04", c: 10.5, o: 10.1, h: 10.6, l: 9.9 },   // 成交 10
+      { date: "2026-08-05", c: 9.45 },                               // 一字跌停，全天 9.45
+      { date: "2026-08-06", c: 9.6, o: 9.5, h: 9.7, l: 9.4 },
+      { date: "2026-08-10", c: 9.6, h: 9.7 },
+    ]);
+    const att = settleOne(db, mkPred({ id: "tpl", stopPx: null, takeProfitPx: 9.4, validUntil: "2026-08-10" }), NO_TIMEOUT);
+    // 08-05 一字跌停：最高 9.45 ≥ 9.4 但封死 → 不算；08-06 开盘 9.5 ≥ 9.4 → 按开盘价
+    expect(att.facts!.exit).toMatchObject({ kind: "止盈", date: "2026-08-06", px: 9.5 });
   });
 
   it("看跌方向不适用止损口径：价格往下走正是清仓要的方向", () => {
@@ -341,8 +435,8 @@ describe("ledger/reconcile 结算", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", c: 10.1, o: 10.1, l: 9.9 },
-      { date: "2026-08-05", c: 9.2, o: 9.2, h: 9.5, l: 8.5 },
-      { date: "2026-08-10", c: 6.0 },
+      { date: "2026-08-05", c: 9.0, o: 9.2, h: 9.5, l: 8.5 },
+      { date: "2026-08-10", c: 6.0, h: 6.1 },
     ]);
     recordPrediction(db, mkPred({ id: "rs1", stopPx: 9, validUntil: "2026-08-10" }));
     // 旧口径落的一行：硬扛到 6 的 -40%，还挂着一个旧错因
@@ -355,7 +449,7 @@ describe("ledger/reconcile 结算", () => {
     expect(resettleStoppedOut(db, "2026-08-11T01:00:00.000Z")).toBe(1);
     const row = db.prepare("SELECT * FROM outcome WHERE pred_id='rs1'").get() as any;
     expect(row.actual_pct).toBeCloseTo(-10, 6);
-    expect(row.mae_pct).toBeCloseTo(-10, 6);
+    expect(row.mae_pct).toBeCloseTo(-15, 6);
     // 事实变了，旧错因不能留着给新数当解释，清掉等 attributeSettled 重新归
     expect(row.error_type).toBeNull();
     expect(row.attribution).toContain("破止损");
@@ -392,7 +486,7 @@ describe("ledger/reconcile 复权口径", () => {
       { date: "2026-08-05", c: 10.1, f: 10 },
       { date: "2026-08-06", c: 9.8, f: 10 },
       { date: "2026-08-07", c: 9.5, f: 10 },
-      { date: "2026-08-10", c: 9, f: 10 },                            // 期末
+      { date: "2026-08-10", c: 9, h: 9.1, f: 10 },                    // 期末
     ]);
     recordPrediction(db, mkPred({ id: "a1", stopPx: null, validUntil: "2026-08-10" }));
 
@@ -473,7 +567,7 @@ describe("ledger/reconcile 复权基准重结", () => {
       { date: "2026-08-05", c: 10.1, f: 10 },
       { date: "2026-08-06", c: 9.8, f: 10 },
       { date: "2026-08-07", c: 9.5, f: 10 },
-      { date: "2026-08-10", c: 9, f: 10 },
+      { date: "2026-08-10", c: 9, h: 9.1, f: 10 },
     ]);
     recordPrediction(db, mkPred({ id: "rp1", stopPx: null, validUntil: "2026-08-10" }));
     // 旧口径落的一行：入场记原始价 10，出场记后复权 90 → +800%，被 DIRTY_CAP 标脏隔离
@@ -519,10 +613,10 @@ describe("ledger/reconcile 脏数据判据与离场方式", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", o: 10, h: 10.5, l: 9.5, c: 10.2 },   // 成交 10
-      { date: "2026-08-05", o: 9.2, h: 9.5, l: 8.5, c: 9.2 },     // 破止损 9
-      { date: "2026-08-06", c: 8.0 },
-      { date: "2026-08-07", c: 7.0 },
-      { date: "2026-08-10", c: 6.0 },
+      { date: "2026-08-05", o: 9.2, h: 9.5, l: 8.5, c: 9.0 },     // 收盘破止损 9
+      { date: "2026-08-06", c: 8.0, h: 8.2 },
+      { date: "2026-08-07", c: 7.0, h: 7.2 },
+      { date: "2026-08-10", c: 6.0, h: 6.2 },
     ]);
     // d5_chg -30% 是「08-03 收盘 10 → 08-10 收盘 6」，与止损离场的 -10% 差 20pp
     db.prepare(
@@ -545,7 +639,7 @@ describe("ledger/reconcile 脏数据判据与离场方式", () => {
       { date: "2026-08-05", c: 9.5 },
       { date: "2026-08-06", c: 9.0 },
       { date: "2026-08-07", c: 8.5 },
-      { date: "2026-08-10", c: 6.0 },                              // 期末 -40%
+      { date: "2026-08-10", c: 6.0, h: 6.1 },                      // 期末 -40%
     ]);
     // 系统算 -40%，龙虎榜说 -10% → 背离 30pp，期满离场时这就是真可疑
     db.prepare(
@@ -615,21 +709,20 @@ describe("ledger/reconcile 止盈与 T+1", () => {
     expect(row.attribution).toContain("2026-08-05");
   });
 
-  it("同一天既够到止盈又够到止损 → 按止损算（保守）", () => {
+  it("同一天盘中够到止盈、收盘又破止损 → 按止盈（盘中成交在收盘之前）", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", o: 10, h: 10.1, l: 9.8, c: 10 },
-      { date: "2026-08-05", o: 10, h: 10.6, l: 8.9, c: 9.5 },     // 同时够到 10.5 与 9
-      { date: "2026-08-10", c: 9.5 },
+      { date: "2026-08-05", o: 10, h: 10.6, l: 8.9, c: 8.95 },    // 盘中够到 10.5，收盘 8.95 ≤ 9
+      { date: "2026-08-10", c: 9.5, h: 9.6 },
     ]);
     recordPrediction(db, mkPred({
       id: "tp4", stopPx: 9, takeProfitPx: 10.5, validUntil: "2026-08-10",
     }));
 
     const rep = reconcile(db, { asOf: "2026-08-11", ...NO_TIMEOUT });
-    // 按止损 9 算 = -10%；若按止盈算会是 +5%
-    expect(rep.settled[0].actualPct).toBeCloseTo(-10, 6);
-    expect(rep.settled[0].attribution).toContain("破止损");
+    expect(rep.settled[0].actualPct).toBeCloseTo(5, 6);
+    expect(rep.settled[0].attribution).not.toContain("收盘破止损");
   });
 });
 

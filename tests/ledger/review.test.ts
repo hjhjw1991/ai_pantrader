@@ -117,7 +117,8 @@ function seedWin(db: Db, id: string, exitC: number): void {
   seedDaily(db, `X${id}`, [
     { date: "2026-08-03", c: 10 },
     { date: "2026-08-04", o: 10, c: 10, h: 10.1, l: 9.9 },
-    { date: "2026-08-10", c: exitC, h: exitC, l: exitC },
+    // 留一点日内波动：全天一个价且大跌的行会被当成一字跌停卖不出（fill-rules isOneLimitDown）
+    { date: "2026-08-10", c: exitC, h: exitC * 1.005, l: exitC },
   ]);
   recordPrediction(db, mkPred({
     id, code: `X${id}`, triggerPx: 10, evalHorizon: 5, validUntil: "2026-08-10",

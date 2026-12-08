@@ -1,5 +1,5 @@
 import { recordOutcomeRevision } from "@/lib/ledger/revision";
-import { entryFill, sellLimitFill } from "@/lib/execution/fill-rules";
+import { entryFill, holdEndOffset, isOneLimitDown, sellLimitFill, takeProfitFill } from "@/lib/execution/fill-rules";
 import type { Db } from "@/lib/db";
 import type { Action, ErrorType, Outcome, Phase, Prediction, Verdict } from "@/lib/contracts";
 import {
@@ -23,7 +23,7 @@ export type PriceSource = "kline_daily" | "quote_snapshot";
 export type Direction = "看涨" | "看跌" | "中性";
 
 /** 未能结算的原因，闭枚举，方便 job 统计与告警 */
-export type SkipReason = "日历不足" | "无基准价" | "无收盘价" | "无触发窗口价";
+export type SkipReason = "日历不足" | "无基准价" | "无收盘价" | "无触发窗口价" | "卖出顺延中";
 
 /**
  * 方向映射。
@@ -484,70 +484,82 @@ export interface ExitFill {
 }
 
 export interface StopHit {
+  /** 收盘破位的那天 */
+  breachDate: string;
+  /** 实际离场日：破位当天；那天一字跌停则是跌停板打开的那天 */
   date: string;
-  /** 离场成交价（后复权）：跳空低开到止损之下 → 开盘价；盘中破位 → 挂单在止损价成交 */
+  /** 离场价（后复权）：破位当日收盘价；顺延时是打开那天的开盘价 */
   px: number;
-  /** 是否跳空（开盘价就已经在止损之下）。跳空时只能按开盘价卖，拿不到止损价那个价 */
-  gap: boolean;
-  /** 破位当日开盘价（后复权）。截断 MFE 用：当天只确知开盘价在破位之前出现过 */
-  open: number | null;
+  /** 破位当天一字跌停，顺延了 */
+  deferred: boolean;
+  /** 离场当天的 MFE/MAE 截断（见 excursion 的 tail） */
+  tail: RangeTail;
+}
+
+/** 一字跌停顺延最多看几个交易日（与影子盘 maxDefer 同） */
+export const SELL_DEFER_MAX = 10;
+
+export interface CloseSale {
+  date: string;
+  px: number;
+  deferred: boolean;
+  tail: RangeTail;
 }
 
 /**
- * 止损离场口径，与影子盘 lib/shadow/settle.ts 逐条对齐：
- *   跳空（开盘价已 ≤ 止损价）→ 只能以开盘价卖出，成交价 = 开盘价
- *   盘中破位           → 挂单在止损价成交，成交价 = 止损价
+ * 在 date 当天按收盘价卖出；那天一字跌停就顺延到跌停板打开的第一个交易日，按开盘价卖
+ * （规则见 lib/execution/fill-rules.ts）。价格是后复权基准。
  *
- * 两套账本必须同一口径，否则"实盘 vs 回测"的差里混着一个纯口径差，
- * 复盘会把它当成执行损耗、去调根本不该调的参数。
+ * @returns null = date 当天没有日线（调用方自己决定退回什么口径）；
+ *          "pending" = 顺延期内还没有能卖的 K 线（仍在连续一字跌停，或数据还没到）——
+ *          这笔先不结算，不编一个价出来
+ */
+export function sellAtClose(db: Db, code: string, date: string): CloseSale | "pending" | null {
+  const prev = db.prepare(
+    "SELECT MAX(date) AS d FROM kline_daily WHERE code = ? AND date < ? AND c IS NOT NULL"
+  ).get(code, date) as { d: string | null };
+  const until = tradingDayOffset(db, date, SELL_DEFER_MAX) ?? "9999-12-31";
+  const bars = adjBars(db, code, prev.d ?? date, until);
+  const k = bars.findIndex(b => b.date === date);
+  if (k < 0 || bars[k].c == null) return null;
+  const locked = (i: number): boolean => {
+    const b = bars[i], pc = i > 0 ? bars[i - 1].c : null;
+    return pc != null && b.o != null && b.h != null && b.l != null && b.c != null
+      && isOneLimitDown({ o: b.o, h: b.h, l: b.l, c: b.c }, pc);
+  };
+  const b = bars[k];
+  if (!locked(k)) return { date, px: b.c as number, deferred: false, tail: { date, hi: b.h, lo: b.l } };
+  for (let i = k + 1; i < bars.length && i <= k + SELL_DEFER_MAX; i++) {
+    if (locked(i)) continue;
+    const px = bars[i].o ?? bars[i].c;
+    if (px == null) return "pending";
+    return { date: bars[i].date, px, deferred: true, tail: { date: bars[i].date, hi: px, lo: px } };
+  }
+  return "pending";
+}
+
+/**
+ * 止损（口径 2026-12-09 统一，见 lib/execution/fill-rules.ts）：看**收盘价**。
+ * 持仓期内第一根收盘 ≤ 止损价的 K 线，按当日收盘价离场；当天一字跌停则顺延（sellAtClose）。
+ * 盘中跌破又收回来的不算 —— 日线判不出盘中先破位还是先成交，收盘价没有歧义。
  *
- * 区间含 from（含 to）。起点由调用方按成交方式给，见 settleOne 里的 holdFrom：
- * 盘中成交 → 成交当日就在持仓期内；收盘价成交 → 当日整根 K 线都在建仓之前，从次日起。
+ * 跨除权：止损价是 refDate（决策基准日）牌面上的原始价，持仓期内一旦除权（送转、分红），
+ * 之后的原始 K 线整体下移一截 —— 直接拿原始价比，10 送 10 当天必然"破位"。
+ * 所以两边都换到后复权数轴再比：线 = 止损价 × f(refDate)，K 线 = 原始价 × f(当日)。
+ *
+ * 与影子盘 lib/shadow/settle.ts 同一口径：两套账本的差里不能混着纯口径差。
+ * 区间含 from（含 to），from 由调用方给成交次日（T+1）。
  */
 export function resolveStop(
-  db: Db, code: string, stopPx: number, from: string, to: string, refDate?: string
-): StopHit | null {
-  if (refDate != null) {
-    const hit = firstCrossAdj(db, code, stopPx, refDate, from, to, "stop");
-    if (!hit) return null;
-    const gap = hit.oAdj != null && hit.oAdj <= hit.levelAdj;
-    return { date: hit.date, px: gap ? (hit.oAdj as number) : hit.levelAdj, gap, open: hit.oAdj };
-  }
-  const row = db.prepare(
-    `SELECT date, o FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
-       AND l IS NOT NULL AND l <= ? ORDER BY date LIMIT 1`
-  ).get(code, from, to, stopPx) as { date: string; o: number | null } | undefined;
-  if (!row) return null;
-  // 破位判定（l <= stopPx）用原始价：stopPx 是原始价，两边必须同口径。
-  // 判定完之后成交价与开盘价一律换到后复权基准，与入场价/期满出场价同一个数轴。
-  const gap = row.o != null && row.o <= stopPx;
-  const f = adjFactorOn(db, code, row.date);
-  return {
-    date: row.date, px: (gap ? (row.o as number) : stopPx) * f, gap,
-    open: row.o == null ? null : row.o * f,
-  };
-}
-
-/**
- * 跨除权的到价判定：止损/止盈价是 refDate（决策基准日）牌面上的原始价，
- * 持仓期内一旦除权（送转、分红），之后的原始 K 线整体下移一截 ——
- * 直接拿原始 l 比原始止损价，10 送 10 当天必然"破位"，分红季离止损近的也会被假打掉。
- * 所以两边都换到后复权数轴再比：levelAdj = level × f(refDate)，bar × f(bar.date)。
- * 区间内没除权时 f 恒定，结果与原始价比较完全相同。
- */
-function firstCrossAdj(
-  db: Db, code: string, level: number, refDate: string, from: string, to: string,
-  side: "stop" | "tp",
-): { date: string; oAdj: number | null; levelAdj: number } | null {
-  const levelAdj = level * adjFactorOn(db, code, refDate);
-  const rows = db.prepare(
-    `SELECT date, o, h, l FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
-       AND ${side === "stop" ? "l" : "h"} IS NOT NULL ORDER BY date`
-  ).all(code, from, to) as Array<{ date: string; o: number | null; h: number | null; l: number | null }>;
-  for (const r of rows) {
-    const f = adjFactorOn(db, code, r.date);
-    const crossed = side === "stop" ? (r.l as number) * f <= levelAdj : (r.h as number) * f >= levelAdj;
-    if (crossed) return { date: r.date, oAdj: r.o == null ? null : r.o * f, levelAdj };
+  db: Db, code: string, stopPx: number, from: string, to: string, refDate: string
+): StopHit | "pending" | null {
+  const levelAdj = stopPx * adjFactorOn(db, code, refDate);
+  for (const b of adjBars(db, code, from, to)) {
+    if (b.c == null || b.c > levelAdj) continue;
+    const sale = sellAtClose(db, code, b.date);
+    if (sale === "pending") return "pending";
+    if (sale === null) return null;
+    return { breachDate: b.date, ...sale };
   }
   return null;
 }
@@ -561,31 +573,31 @@ export interface TakeProfitHit {
 }
 
 /**
- * 止盈：持仓期内第一根「最高价够到止盈价」的 K 线。
+ * 止盈：持仓期内第一根「最高价够到止盈价」的 K 线，盘中成交在止盈价，
+ * 跳空高开越过则按开盘价（比挂单价更好）。
  *
- * 与 resolveStop 完全对称、方向相反：止损判低位、成交在止损价或更差的开盘价；
- * 止盈判高位、成交在止盈价或**更好**的开盘价（跳空高开时按开盘价卖，不是按挂单价）。
- *
- * 止盈价存的是原始价口径（与 triggerPx / stopPx 同源），所以比价用原始 h，
- * 算出的成交价再换到后复权基准 —— 与止损那一段同一套，混口径就是 B4 那个 bug。
+ * 止盈价与止损价同源（决策日牌面原始价），比价同样换到后复权数轴，理由见 resolveStop。
  */
 export function resolveTakeProfit(
-  db: Db, code: string, tpPx: number, from: string, to: string, refDate?: string
+  db: Db, code: string, tpPx: number, from: string, to: string, refDate: string
 ): TakeProfitHit | null {
-  if (refDate != null) {
-    const hit = firstCrossAdj(db, code, tpPx, refDate, from, to, "tp");
-    if (!hit) return null;
-    const gap = hit.oAdj != null && hit.oAdj >= hit.levelAdj;
-    return { date: hit.date, px: gap ? (hit.oAdj as number) : hit.levelAdj, gap };
+  const levelAdj = tpPx * adjFactorOn(db, code, refDate);
+  const prior = db.prepare(
+    "SELECT MAX(date) AS d FROM kline_daily WHERE code = ? AND date < ? AND c IS NOT NULL"
+  ).get(code, from) as { d: string | null };
+  const bars = adjBars(db, code, prior.d ?? from, to);
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (b.date < from || b.h == null) continue;
+    // 一字跌停全天封死，止盈单也成交不了（与影子盘、策略实验室同口径）
+    const pc = i > 0 ? bars[i - 1].c : null;
+    if (pc != null && b.o != null && b.l != null && b.c != null
+      && isOneLimitDown({ o: b.o, h: b.h, l: b.l, c: b.c }, pc)) continue;
+    const px = takeProfitFill({ o: b.o ?? levelAdj, h: b.h, l: b.l ?? b.h, c: b.c ?? b.h }, levelAdj);
+    if (px === null) continue;
+    return { date: b.date, px, gap: b.o != null && b.o >= levelAdj };
   }
-  const row = db.prepare(
-    `SELECT date, o FROM kline_daily WHERE code = ? AND date >= ? AND date <= ?
-       AND h IS NOT NULL AND h >= ? ORDER BY date LIMIT 1`
-  ).get(code, from, to, tpPx) as { date: string; o: number | null } | undefined;
-  if (!row) return null;
-  const gap = row.o != null && row.o >= tpPx;
-  const f = adjFactorOn(db, code, row.date);
-  return { date: row.date, px: (gap ? (row.o as number) : tpPx) * f, gap };
+  return null;
 }
 
 export interface SettleFacts {
@@ -660,6 +672,10 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
     return { ...head, ok: true, outcome: voidOutcome(p, fillDay, opts.now ?? new Date().toISOString()) };
   }
 
+  /**
+   * 持有期从买入算（fill-rules holdEndOffset）：盘中成交在 base+1，成交日是第 1 天 → base+1+(H−1)；
+   * 收盘价成交在 base，次日是第 1 天 → base+H。两种都落在 base+H，所以直接从 base 数。
+   */
   const horizonEnd = tradingDayOffset(db, base, p.evalHorizon);
   if (!horizonEnd) {
     return { ...head, ok: false, reason: "日历不足", detail: `${base} 之后不足 ${p.evalHorizon} 个交易日` };
@@ -741,14 +757,26 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
    * n=0 变成 OFFSET -1，查出来是 null —— 时间止损整个不生效，而报错只有一句
    * "结果是期满"，看不出是偏移算错了。
    */
+  /**
+   * 持仓天数从买入算（fill-rules holdEndOffset，与持有期同一口径）：盘中成交日是第 1 天，
+   * 收盘价成交则次日是第 1 天；至少 T+1。maxHold = 1 / 2 在盘中成交时都落在成交次日。
+   */
   const timeExit = maxHold != null && maxHold > 0 && exitFrom !== null
-    && direction === "看涨"
-    ? (maxHold === 1 ? exitFrom : tradingDayOffset(db, exitFrom, maxHold - 1))
+    && direction === "看涨" && entry.triggered
+    ? tradingDayOffset(db, entry.date, holdEndOffset(maxHold, entry.atClose))
     : null;
-  const holdTo = timeExit != null && timeExit < horizonEnd ? timeExit : horizonEnd;
+  /**
+   * 持仓期末：多头仓位至少拿到成交次日（T+1）。evalHorizon = 1 的盘中成交，
+   * base + 1 就是成交日本身，当天卖不了 —— 顺到次日收盘。
+   */
+  const longPos = entry.triggered && direction === "看涨";
+  const posEnd = longPos && exitFrom !== null && exitFrom > horizonEnd ? exitFrom : horizonEnd;
+  const holdTo = timeExit != null && timeExit < posEnd ? timeExit : posEnd;
   /** 时间止损日的收盘价取不到（数据缺口）就退回期满口径，不编一个数出来 */
-  const timeExitPx = holdTo === horizonEnd ? null : resolvePx(db, p.code, holdTo);
+  const timeExitPx = holdTo === posEnd ? null : resolvePx(db, p.code, holdTo);
   const timedOut = timeExitPx !== null;
+  const posEndPx = posEnd === horizonEnd ? exitPx : resolvePx(db, p.code, posEnd);
+  if (posEndPx === null) return { ...head, ok: false, reason: "无收盘价", detail: `${posEnd}（成交次日）无日线也无快照` };
 
   const stop = entry.triggered && direction === "看涨" && p.stopPx != null && exitFrom !== null
     ? resolveStop(db, p.code, p.stopPx, exitFrom, holdTo, base)
@@ -756,22 +784,38 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
   const takeProfit = entry.triggered && direction === "看涨" && p.takeProfitPx != null && exitFrom !== null
     ? resolveTakeProfit(db, p.code, p.takeProfitPx, exitFrom, holdTo, base)
     : null;
+  if (stop === "pending") {
+    return { ...head, ok: false, reason: "卖出顺延中", detail: `收盘破止损当天一字跌停，跌停板还没打开（或 K 线未到）` };
+  }
   const stopBreached = stop !== null;
-  const stopBreachDate = stop?.date ?? null;
+  const stopBreachDate = stop?.breachDate ?? null;
 
   /**
-   * 同一天既够到止盈又够到止损时按**止损**算（保守）。
-   * 日线给不出当日先后，两种猜法里选对我们不利的那一种 —— 往好了猜会把结算
-   * 系统性做高，而"往好了猜"正是这类回测最常见的自我欺骗。
+   * 止盈在盘中成交、止损判在收盘：同一天两者都满足时止盈在先（fill-rules 的口径）。
    */
-  const tpFirst = takeProfit !== null && (stop === null || takeProfit.date < stop.date);
-  const exitFill: ExitFill = stop !== null && !tpFirst
+  const tpFirst = takeProfit !== null && (stop === null || takeProfit.date <= stop.breachDate);
+  let exitFill: ExitFill = stop !== null && !tpFirst
     ? { kind: "止损", px: stop.px, date: stop.date, source: "kline_daily" }
     : takeProfit !== null && tpFirst
       ? { kind: "止盈", px: takeProfit.px, date: takeProfit.date, source: "kline_daily" }
       : timedOut
         ? { kind: "时限", px: timeExitPx!.px, date: holdTo, source: timeExitPx!.source }
-        : { kind: "期满", px: exitPx.px, date: horizonEnd, source: exitPx.source };
+        : { kind: "期满", px: posEndPx.px, date: posEnd, source: posEndPx.source };
+  /**
+   * 时限 / 期满按收盘价卖：那天一字跌停就卖不出，顺延到跌停板打开那天开盘（只对持有的多头仓位；
+   * 看跌 / 中性不形成新仓位，量的是判断对不对，没有"卖不出"这回事）。
+   */
+  let closeTail: RangeTail | undefined;
+  if (entry.triggered && direction === "看涨" && (exitFill.kind === "时限" || exitFill.kind === "期满")) {
+    const sale = sellAtClose(db, p.code, exitFill.date);
+    if (sale === "pending") {
+      return { ...head, ok: false, reason: "卖出顺延中", detail: `${exitFill.date} 一字跌停，跌停板还没打开（或 K 线未到）` };
+    }
+    if (sale !== null && sale.deferred) {
+      exitFill = { kind: exitFill.kind, px: sale.px, date: sale.date, source: "kline_daily" };
+      closeTail = sale.tail;
+    }
+  }
 
   // 价格没够到推荐的买点 —— 这笔推荐从未成为一个仓位，没有盈亏可算。
   // 它仍然要结算、要落库：未触发本身就是复盘要统计的结果之一
@@ -785,10 +829,10 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
         // 离场当天不取整根 K 线：只确知开盘价在离场前出现过，之后的高低与你无关。
         // 整根算进去等于把"卖掉之后才涨到/跌到的价"记成自己的持仓经历
         stop !== null && exitFill.kind === "止损"
-          ? { date: stop.date, hi: stop.open, lo: stop.px }
+          ? stop.tail
           : takeProfit !== null && exitFill.kind === "止盈"
             ? { date: takeProfit.date, hi: takeProfit.px, lo: null }
-            : undefined
+            : closeTail
       )
     : { mfePct: null, maePct: null };
 
@@ -834,10 +878,10 @@ export function settleOne(db: Db, p: Prediction, opts: ReconcileOptions = {}): S
       attribution += `；⚠与龙虎榜 d${p.evalHorizon}_chg ${label.toFixed(2)}% 背离`;
     }
   }
-  if (stopBreached && stop !== null) {
-    attribution += `；${stopBreachDate} 破止损 ${p.stopPx}` + (stop.gap
-      ? `（跳空低开已在线下，按开盘价 ${round(stop.px, 4)} 离场）`
-      : `，按止损价 ${round(stop.px, 4)} 离场，不再按 ${horizonEnd} 收盘 ${round(exitPx.px, 4)} 计`);
+  if (stopBreached && stop !== null && exitFill.kind === "止损") {
+    attribution += `；${stopBreachDate} 收盘破止损 ${p.stopPx}` + (stop.deferred
+      ? `，当天一字跌停卖不出，顺延到 ${stop.date} 开盘 ${round(stop.px, 4)} 离场`
+      : `，按当日收盘 ${round(stop.px, 4)} 离场，不再按 ${horizonEnd} 收盘 ${round(exitPx.px, 4)} 计`);
   }
 
   const extra = opts.attribute?.(p, facts, effectiveVerdict) ?? null;
