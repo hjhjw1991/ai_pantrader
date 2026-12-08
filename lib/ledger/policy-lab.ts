@@ -1,8 +1,12 @@
 import type { Db } from "@/lib/db";
 import { selectionBias, type SelectionBias } from "@/lib/backtest/selection-bias";
 import {
-  adjBars, adjFactorOn, baseTradingDay, directionOf, resolvePx, tradingDayOffset, type AdjBar,
+  SELL_DEFER_MAX, adjBars, adjFactorOn, baseTradingDay, directionOf, resolvePx, tradingDayOffset, type AdjBar,
 } from "@/lib/ledger/reconcile";
+import type { EntryType } from "@/lib/contracts/strategy";
+import {
+  entryFill, holdEndOffset, isOneLimitDown, newTrail, takeProfitFill, trailAfterDay, trailExitToday,
+} from "@/lib/execution/fill-rules";
 import { PRED_COLS, toPrediction, type PredictionRow } from "@/lib/ledger/query";
 
 /**
@@ -80,6 +84,8 @@ export interface SimulatedExit {
  */
 export interface ClosedSample {
   predId: string;
+  /** 台账推荐的进场方式（低吸 / 突破）。缺省 = 低吸 */
+  entryType?: EntryType;
   code: string;
   action: string;
   horizon: number;
@@ -122,55 +128,88 @@ export interface EntryRule {
   windowDays: number;
 }
 
+export interface ExitSimOpts {
+  /** bars[0] 前一天（成交日）的收盘价，判 bars[0] 是不是一字跌停用。缺省 = 不判第一根 */
+  prevClose?: number | null;
+  /**
+   * 持仓期内的根数（从 bars[0] 起）。之后的 K 线只用于一字跌停顺延，不再做离场判定。
+   * 缺省 = bars.length（没有给顺延留 K 线）。
+   */
+  holdLen?: number;
+  /**
+   * bars[0] 之前已经持有了几天：盘中成交 = 1（成交日算第 1 天），收盘价成交 = 0。
+   * 持仓天数与 maxHoldDays 都从买入算（fill-rules holdEndOffset），至少 T+1。
+   */
+  dayOffset?: number;
+}
+
 /**
- * 逐根 K 线模拟离场。
+ * 逐根 K 线模拟离场。bars 从成交次日起（T+1 由调用方切好）。
  *
- * 日内同时够到两条线时的口径：**先判止损**（保守）。
- * 一根 K 线的振幅同时覆盖止盈价和止损价时，盘口上谁先到是不知道的，
- * 日线数据答不出来。两种猜法里选对我们不利的那种 —— 反过来选会把
- * 回测成绩系统性做高，而"往好了猜"正是这类回测最常见的自我欺骗。
- *
- * 跳空单独判：开盘价已经越过阈值时，成交价只能是开盘价，拿不到挂单那个价。
- * 与 reconcile.resolveStop 的口径一致（跳空低开按开盘价卖）。
+ * 规则全项目一份（lib/execution/fill-rules.ts，2026-12-09 统一）：
+ *   止盈 盘中够到按止盈价，开盘越过按开盘价；同一天先于收盘才判的止损
+ *   止损 收盘 ≤ 止损线，按收盘价离场；盘中破位又收回来的不算
+ *   移动止损 收盘连续两天 ≤ 线（截至前一日的峰值 ×(1−回撤%)），按第二天收盘价
+ *   期满 / 时限 持仓期最后一天收盘
+ *   一字跌停 当天本该离场也卖不出，顺延到跌停板打开那天按开盘价
+ * 与台账 reconcile.settleOne、影子盘 settleShadow 同一口径。
  */
-export function simulateExit(bars: readonly AdjBar[], entryPx: number, rule: ExitRule): SimulatedExit | null {
+export function simulateExit(
+  bars: readonly AdjBar[], entryPx: number, rule: ExitRule, o: ExitSimOpts = {},
+): SimulatedExit | null {
   if (!(entryPx > 0) || bars.length === 0) return null;
 
   /** 时间止损先把持仓期切短。切到 1 根是底线：当天买次日卖已经是 T+1 的下限 */
-  const truncated = rule.maxHoldDays != null && rule.maxHoldDays < bars.length;
-  const hold = rule.maxHoldDays == null ? bars : bars.slice(0, Math.max(1, rule.maxHoldDays));
+  const full = Math.min(o.holdLen ?? bars.length, bars.length);
+  if (full < 1) return null;
+  const off = o.dayOffset ?? 0;
+  const capLen = rule.maxHoldDays == null ? null : Math.max(1, rule.maxHoldDays - off);
+  const truncated = capLen != null && capLen < full;
+  const holdLen = capLen == null ? full : Math.min(full, capLen);
 
   const tpPx = rule.takeProfitPct == null ? null : entryPx * (1 + rule.takeProfitPct / 100);
   const slPx = rule.stopPct == null ? null : entryPx * (1 - rule.stopPct / 100);
+  const trail = rule.trailPct == null ? null : newTrail(entryPx);
+  const trailRule = { drawdownPct: rule.trailPct ?? 0, activatePct: 0 };
 
-  let peak = entryPx;
-  for (let i = 0; i < hold.length; i++) {
-    const b = hold[i];
-    const d = i + 1;   // 持仓第几个交易日
-    // 跳空：开盘就在线的另一边，只能按开盘价成交
-    if (slPx != null && b.o != null && b.o <= slPx) return mk(b.o, b.date, "止损", entryPx, d);
-    if (tpPx != null && b.o != null && b.o >= tpPx) return mk(b.o, b.date, "止盈", entryPx, d);
+  let deferred: ExitReason | null = null;
+  for (let i = 0; i < bars.length && i < holdLen + SELL_DEFER_MAX; i++) {
+    if (i >= holdLen && deferred === null) break;
+    const b = bars[i];
+    const d = i + 1 + off;   // 持仓第几个交易日（从买入算）
+    const prevC = i === 0 ? (o.prevClose ?? null) : bars[i - 1].c;
+    const ohlc = b.o != null && b.h != null && b.l != null && b.c != null
+      ? { o: b.o, h: b.h, l: b.l, c: b.c } : null;
+    const locked = ohlc !== null && prevC != null && isOneLimitDown(ohlc, prevC);
 
-    // 盘中：止损先判
-    if (slPx != null && b.l != null && b.l <= slPx) return mk(slPx, b.date, "止损", entryPx, d);
-    if (tpPx != null && b.h != null && b.h >= tpPx) return mk(tpPx, b.date, "止盈", entryPx, d);
-
-    if (b.h != null && b.h > peak) peak = b.h;
-    if (rule.trailPct != null && b.l != null) {
-      const level = peak * (1 - rule.trailPct / 100);
-      if (b.l <= level) {
-        // 跳空低开直接穿过移动止损线时同样拿开盘价
-        const px = b.o != null && b.o <= level ? b.o : level;
-        return mk(px, b.date, "移动止损", entryPx, d);
-      }
+    if (deferred !== null) {
+      if (locked) continue;
+      const px = b.o ?? b.c;
+      return px == null ? null : mk(px, b.date, deferred, entryPx, d);
     }
-  }
 
-  const last = hold[hold.length - 1];
-  if (last.c == null) return null;
-  /** 被 maxHoldDays 截断的叫"时限"，走完整个持仓期的才叫"期满" —— 两者都得记清楚，
-   *  否则看离场原因分布时无法区分"规则触发"和"时间到"。 */
-  return mk(last.c, last.date, truncated ? "时限" : "期满", entryPx, hold.length);
+    if (tpPx != null && b.h != null && !locked) {
+      const px = takeProfitFill({ o: b.o ?? tpPx, h: b.h, l: b.l ?? b.h, c: b.c ?? b.h }, tpPx);
+      if (px !== null) return mk(px, b.date, "止盈", entryPx, d);
+    }
+    if (b.c == null) {
+      if (i === holdLen - 1) return null;   // 持仓期最后一天没有收盘价：不编
+      continue;
+    }
+    const bar = ohlc ?? { o: b.c, h: b.h ?? b.c, l: b.l ?? b.c, c: b.c };
+    let want: ExitReason | null = null;
+    if (slPx != null && b.c <= slPx) want = "止损";
+    else if (trail !== null && trailExitToday(trail, bar)) want = "移动止损";
+    /** 被 maxHoldDays 截断的叫"时限"，走完整个持仓期的才叫"期满" —— 两者都得记清楚，
+     *  否则看离场原因分布时无法区分"规则触发"和"时间到"。 */
+    else if (i === holdLen - 1) want = truncated ? "时限" : "期满";
+    if (want !== null) {
+      if (locked) { deferred = want; continue; }
+      return mk(b.c, b.date, want, entryPx, d);
+    }
+    if (trail !== null) trailAfterDay(trail, bar, trailRule, entryPx);
+  }
+  return null;
 }
 
 function mk(px: number, date: string, reason: ExitReason, entryPx: number, holdDays: number): SimulatedExit {
@@ -204,7 +243,7 @@ export function loadLongSamples(db: Db): ClosedSample[] {
     const holdFrom = r.entry_date == null ? null
       : (p.triggerPx == null ? tradingDayOffset(db, r.entry_date, 1) : r.entry_date);
     out.push({
-      predId: p.id, code: p.code, action: p.action, horizon: p.evalHorizon, base,
+      predId: p.id, entryType: p.entryType, code: p.code, action: p.action, horizon: p.evalHorizon, base,
       entryPx: r.entry_px, entryDate: r.entry_date, holdFrom, horizonEnd: end,
       triggerPxAdj: p.triggerPx == null ? null : p.triggerPx * adjFactorOn(db, p.code, base),
     });
@@ -228,6 +267,11 @@ export interface SampleBars {
   /** bars[0] = 基准日次日，最后一根 = 期满日 */
   bars: AdjBar[];
   /**
+   * 期满日之后的若干根（SAMPLE_TAIL_DAYS）。持有期从买入算，晚成交的样本期满也往后推；
+   * 一字跌停顺延也要用到。老代码只认 bars，所以单独放、可缺省。
+   */
+  after?: AdjBar[];
+  /**
    * 决策时点**已经涨了多少**：基准日收盘相对前 N 个交易日的涨幅（百分点）。
    *
    * 这是"追高"的直接度量。偏移剖面只能说"提前买更好"，说不出该拿什么当闸门；
@@ -237,6 +281,9 @@ export interface SampleBars {
   ret10: number | null;
 }
 
+/** 期满日之后多取几根：触发窗口最长 10 天的晚成交 + 一字跌停顺延 10 天 */
+export const SAMPLE_TAIL_DAYS = 20;
+
 export function loadSampleBars(db: Db, samples: readonly ClosedSample[]): SampleBars[] {
   const out: SampleBars[] = [];
   for (const s of samples) {
@@ -245,8 +292,10 @@ export function loadSampleBars(db: Db, samples: readonly ClosedSample[]): Sample
     if (!basePx || start == null) continue;
     const bars = adjBars(db, s.code, start, s.horizonEnd);
     if (bars.length === 0) continue;
+    const tailEnd = tradingDayOffset(db, s.horizonEnd, SAMPLE_TAIL_DAYS);
+    const after = adjBars(db, s.code, s.horizonEnd, tailEnd ?? "9999-12-31").filter(b => b.date > s.horizonEnd);
     out.push({
-      sample: s, basePx: basePx.px, triggerPxAdj: s.triggerPxAdj, bars,
+      sample: s, basePx: basePx.px, triggerPxAdj: s.triggerPxAdj, bars, after,
       ret5: momentum(db, s.code, s.base, 5),
       ret10: momentum(db, s.code, s.base, 10),
     });
@@ -320,22 +369,33 @@ export function replayTrade(
     ? (sb.triggerPxAdj ?? sb.basePx)                  // 基线：照台账原来的触发价挂
     : sb.basePx * (1 - entry.discountPct / 100);
   const win = sb.bars.slice(0, Math.max(0, entry.windowDays));
-  const idx = win.findIndex(b => b.l != null && b.l <= trigger);
+  // 撮合规则全项目一份（fill-rules entryFill）：低吸 / 突破 / 一字涨停买不进
+  const kind = entry.discountPct == null ? (sb.sample.entryType ?? "低吸") : "低吸";
+  let idx = -1, entryPx = 0;
+  for (let k = 0; k < win.length; k++) {
+    const w = win[k];
+    if (w.h == null || w.l == null) continue;
+    const f = entryFill(kind, { o: w.o ?? trigger, h: w.h, l: w.l }, trigger);
+    if (f.px !== null) { idx = k; entryPx = f.px; break; }
+  }
   if (idx < 0) return { triggered: false, pct: 0, exit: null, entryPx: null, entryDate: null, holdDays: 0 };
 
   const hit = win[idx];
-  const entryPx = hit.o == null ? trigger : Math.min(hit.o, trigger);
   /**
-   * 持仓期从成交**次日**开始：A 股 T+1，当日买的不能当日卖。
+   * 持仓期从成交**次日**开始可卖：A 股 T+1，当日买的不能当日卖。
    *
    * 漏掉这一条会系统性地把止盈规则做高 —— 止盈档位越小越依赖"当天冲高就走"，
    * 而那恰恰是 T+1 不允许的。实测不设 T+1 时止盈 2% 看起来最优（样本外 +1.37%），
    * 那个数字里有一部分是当日卖出来的，落地就是废规则。
    *
-   * 末根就是期满日；成交日已是期满日时没有可卖的日子，退化按期末收盘计（罕见）。
+   * 持有期从买入算（fill-rules holdEndOffset）：成交日是第 1 天，晚几天成交就晚几天期满，
+   * 不是一律截在基准日 + horizon —— 那会让晚成交的样本少拿几天，规则之间比的不是同一件事。
    */
-  const rest = sb.bars.slice(idx + 1);
-  const ex = simulateExit(rest.length > 0 ? rest : sb.bars.slice(sb.bars.length - 1), entryPx, exit);
+  const full = sb.after === undefined ? sb.bars : [...sb.bars, ...sb.after];
+  const rest = full.slice(idx + 1);
+  const ex = simulateExit(rest, entryPx, exit, {
+    prevClose: hit.c, holdLen: holdEndOffset(sb.sample.horizon, false), dayOffset: 1,
+  });
   if (!ex) return null;
   return { triggered: true, pct: ex.pct, exit: ex, entryPx, entryDate: hit.date, holdDays: ex.holdDays };
 }
@@ -409,11 +469,19 @@ export interface RuleScore {
   perSample: Array<{ sample: ClosedSample; exit: SimulatedExit }>;
 }
 
-/** 成交当日即期满：按当日收盘了结，持仓 1 天 */
-function atHorizonClose(db: Db, code: string, date: string, entryPx: number): SimulatedExit | null {
-  const c = adjBars(db, code, date, date)[0]?.c;
-  if (c == null || !(entryPx > 0)) return null;
-  return mk(c, date, "期满", entryPx, 1);
+/**
+ * 离场路径：from（成交次日）到期满日的 K 线，外加期满后 SELL_DEFER_MAX 根留给一字跌停顺延。
+ * prevClose = 成交日收盘（判 from 那天是不是一字跌停）。全部后复权。
+ */
+function exitPath(
+  db: Db, code: string, entryDate: string, from: string, end: string,
+): { bars: AdjBar[]; holdLen: number; prevClose: number | null } {
+  const tail = tradingDayOffset(db, end, SELL_DEFER_MAX) ?? end;
+  const bars = adjBars(db, code, from, tail);
+  return {
+    bars, holdLen: bars.filter(b => b.date <= end).length,
+    prevClose: adjBars(db, code, entryDate, entryDate)[0]?.c ?? null,
+  };
 }
 
 /** 对一批样本跑一条规则 */
@@ -425,11 +493,17 @@ export function scoreRule(db: Db, samples: readonly ClosedSample[], rule: ExitRu
     // 离场从成交次日起（T+1），与 settleOne 的 exitFrom 同一口径。
     // 不能用 holdFrom：盘中成交时 holdFrom = 成交日，那是 MFE/MAE 的量程，不是能卖的日子
     const exitFrom = tradingDayOffset(db, s.entryDate, 1);
-    const bars = exitFrom == null || exitFrom > s.horizonEnd ? [] : adjBars(db, s.code, exitFrom, s.horizonEnd);
-    // 期满日当天才成交：没有可执行的离场日，settleOne 按期满收盘记（规则无从生效）。
-    // 照搬它，否则这批样本被静默丢掉，各规则比的就不是同一批样本
-    const exit = bars.length > 0 ? simulateExit(bars, s.entryPx, rule)
-      : s.entryDate === s.horizonEnd ? atHorizonClose(db, s.code, s.horizonEnd, s.entryPx) : null;
+    if (exitFrom == null) continue;
+    // 期满日当天才成交（evalHorizon = 1 的盘中成交）：当天卖不了，顺到次日 —— 与 settleOne 的 posEnd 同口径
+    const end = exitFrom > s.horizonEnd ? exitFrom : s.horizonEnd;
+    const path = exitPath(db, s.code, s.entryDate, exitFrom, end);
+    const exit = path.holdLen > 0
+      ? simulateExit(path.bars, s.entryPx, rule, {
+          prevClose: path.prevClose, holdLen: path.holdLen,
+          // 有触发价 = 盘中成交，成交日算第 1 天；无触发价 = 基准日收盘成交，次日算第 1 天
+          dayOffset: s.triggerPxAdj == null ? 0 : 1,
+        })
+      : null;
     if (!exit) continue;
     reasons[exit.reason]++;
     perSample.push({ sample: s, exit });
@@ -759,8 +833,9 @@ function replayAtClose(
   const holdFrom = tradingDayOffset(db, entryDate, 1);
   const end = tradingDayOffset(db, entryDate, horizon);
   if (!px || holdFrom == null || end == null) return null;
-  const bars = adjBars(db, code, holdFrom, end);
-  return bars.length === 0 ? null : simulateExit(bars, px.px, rule);
+  const path = exitPath(db, code, entryDate, holdFrom, end);
+  return path.holdLen === 0 ? null
+    : simulateExit(path.bars, px.px, rule, { prevClose: path.prevClose, holdLen: path.holdLen });
 }
 
 function loadCandidateDates(

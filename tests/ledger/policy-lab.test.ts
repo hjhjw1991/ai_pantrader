@@ -32,21 +32,52 @@ describe("ledger/policy-lab 离场模拟", () => {
     expect(b!.pct).toBeCloseTo(10, 6);
   });
 
-  it("同一根 K 线同时够到两条线时按止损算 —— 往不利的一边猜", () => {
-    const bars = [bar("d1", 10, 10.6, 8.9, 9.5)];
+  it("同一根 K 线盘中够到止盈、收盘破止损 → 止盈（盘中成交在收盘之前）", () => {
+    const bars = [bar("d1", 10, 10.6, 8.9, 8.95)];
     const r = simulateExit(bars, 10, { takeProfitPct: 5, stopPct: 10, trailPct: null });
-    expect(r!.reason).toBe("止损");
-    expect(r!.pct).toBeCloseTo(-10, 6);
+    expect(r!.reason).toBe("止盈");
+    expect(r!.pct).toBeCloseTo(5, 6);
   });
 
-  it("移动止损自峰值回撤计，峰值单调不减", () => {
+  it("止损看收盘价：盘中破位收回来不算，收盘在线下按收盘价走", () => {
+    const rule = { takeProfitPct: null, stopPct: 10, trailPct: null };
+    const back = simulateExit([bar("d1", 10, 10.2, 8.5, 9.5), bar("d2", 9.5, 9.8, 9.4, 9.6)], 10, rule);
+    expect(back!.reason).toBe("期满");
+    const out = simulateExit([bar("d1", 10, 10.2, 8.5, 8.8), bar("d2", 9.5, 9.8, 9.4, 9.6)], 10, rule);
+    expect(out!.reason).toBe("止损");
+    expect(out!.pct).toBeCloseTo(-12, 6);
+  });
+
+  it("移动止损：收盘连续两天在线下才走，按第二天收盘；峰值用前一日的", () => {
+    const rule = { takeProfitPct: null, stopPct: null, trailPct: 5 };
     const bars = [
-      bar("d1", 10, 12, 11.5, 11.5),     // 峰值抬到 12，当日最低 11.5 未破 11.4
-      bar("d2", 11, 11.2, 11.3, 11),     // 12×0.95=11.4，最低 11.3 ≤ 11.4 → 出
+      bar("d1", 10, 12, 11.5, 11.5),     // 峰值 12 → 线 11.4（收盘后才生效）
+      bar("d2", 11.4, 11.5, 11.2, 11.3), // 第 1 天收在线下
+      bar("d3", 11.3, 11.6, 11.2, 11.5), // 收回线上 → 重新计数
+      bar("d4", 11.3, 11.4, 11.1, 11.2), // 第 1 天
+      bar("d5", 11.2, 11.3, 11.0, 11.1), // 第 2 天 → 走
+      bar("d6", 11.1, 11.2, 11.0, 11.1),
     ];
-    const r = simulateExit(bars, 10, { takeProfitPct: null, stopPct: null, trailPct: 5 });
+    const r = simulateExit(bars, 10, rule);
     expect(r!.reason).toBe("移动止损");
+    expect(r!.date).toBe("d5");
+    expect(r!.pct).toBeCloseTo(11, 6);
+  });
+
+  it("一字跌停当天本该止损也卖不出 → 顺延到打开那天开盘", () => {
+    const bars = [bar("d1", 9, 9, 9, 9), bar("d2", 8.5, 8.9, 8.2, 8.6), bar("d3", 8.6, 8.7, 8.5, 8.6)];
+    const r = simulateExit(bars, 10, { takeProfitPct: null, stopPct: 5, trailPct: null }, { prevClose: 10 });
+    expect(r!.reason).toBe("止损");
     expect(r!.date).toBe("d2");
+    expect(r!.pct).toBeCloseTo(-15, 6);
+  });
+
+  it("期满日一字跌停 → 用持仓期之后的 K 线顺延", () => {
+    const bars = [bar("d1", 10, 10.2, 9.9, 10), bar("d2", 9, 9, 9, 9), bar("d3", 8.8, 9.1, 8.7, 9)];
+    const r = simulateExit(bars, 10, { takeProfitPct: null, stopPct: null, trailPct: null }, { holdLen: 2 });
+    expect(r!.reason).toBe("期满");
+    expect(r!.date).toBe("d3");
+    expect(r!.pct).toBeCloseTo(-12, 6);
   });
 
   it("都没有触发就按末日收盘离场", () => {
@@ -139,6 +170,33 @@ describe("ledger/policy-lab 入场重放", () => {
     expect(r.exit!.date).toBe("2026-08-05");
   });
 
+  it("突破单按突破口径撮合（max(开盘, 触发价)），不是一律当低吸", () => {
+    const sb = oneSample();
+    const brk = { ...sb, sample: { ...sb.sample, entryType: "突破" as const } };
+    // 触发价 9.5：08-04 开盘 9.8、最高 10 → 突破按 9.8 成交；低吸会按 9.5
+    expect(replayTrade(brk, { discountPct: null, windowDays: 3 }, HOLD)!.entryPx).toBeCloseTo(9.8, 6);
+    expect(replayTrade(sb, { discountPct: null, windowDays: 3 }, HOLD)!.entryPx).toBeCloseTo(9.5, 6);
+  });
+
+  it("持有期从买入算：晚成交的样本期满也往后推，用期满后的 K 线", () => {
+    const mkb = (d: string, o: number, h: number, l: number, c: number) => bar(d, o, h, l, c);
+    const sb: SampleBars = {
+      sample: {
+        predId: "late", code: "x", action: "买入", horizon: 3, base: "b0",
+        entryPx: null, entryDate: null, holdFrom: null, horizonEnd: "b3", triggerPxAdj: 9,
+      },
+      basePx: 10, triggerPxAdj: 9,
+      // 第 2 天才够到 9；基准日 + 3 = b3，但从买入算第 3 天是 b4
+      bars: [mkb("b1", 10, 10.2, 9.5, 10), mkb("b2", 9.5, 9.6, 8.9, 9.2), mkb("b3", 9.2, 9.4, 9.1, 9.3)],
+      after: [mkb("b4", 9.3, 9.6, 9.2, 9.5), mkb("b5", 9.5, 9.6, 9.4, 9.5)],
+      ret5: null, ret10: null,
+    };
+    const r = replayTrade(sb, { discountPct: null, windowDays: 3 }, HOLD)!;
+    expect(r.entryDate).toBe("b2");
+    expect(r.exit!.date).toBe("b4");
+    expect(r.exit!.reason).toBe("期满");
+  });
+
   it("未成交的样本留在分母里 —— 每信号期望不能被成交的那批独占", () => {
     const sb = oneSample();
     const s = scorePolicy([sb], { discountPct: 20, windowDays: 3 }, HOLD);
@@ -178,10 +236,11 @@ describe("ledger/policy-lab 规则重放 T+1", () => {
 });
 
 describe("ledger/policy-lab 规则重放 期满日成交", () => {
-  it("期满日当天才成交的样本不丢，按期满收盘记 —— 与 settleOne 同一批样本", () => {
+  it("期满日当天才成交（H=1 盘中成交）：当天卖不了，顺到次日收盘 —— 与 settleOne 同口径", () => {
     seedDaily(db, "300502", [
       { date: "2026-08-03", c: 10 },
       { date: "2026-08-04", o: 9.8, h: 10, l: 9.0, c: 9.4 },
+      { date: "2026-08-05", o: 9.5, h: 9.9, l: 9.4, c: 9.8 },
     ]);
     recordPrediction(db, mkPred({
       id: "e1", ts: "2026-08-03T15:30:00+08:00", triggerPx: 9.5, stopPx: null,
@@ -189,14 +248,15 @@ describe("ledger/policy-lab 规则重放 期满日成交", () => {
     }));
     db.prepare(
       `INSERT INTO outcome (pred_id, verdict, actual_pct, attribution, settled_at, entry_px, entry_date)
-       VALUES ('e1', '中性', -1.05, 'test', '2026-08-05T00:00:00.000Z', 9.5, '2026-08-04')`
+       VALUES ('e1', '中性', 3.16, 'test', '2026-08-06T00:00:00.000Z', 9.5, '2026-08-04')`
     ).run();
     const samples = loadLongSamples(db);
     expect(samples[0].horizonEnd).toBe("2026-08-04");
     const r = scoreRule(db, samples, { takeProfitPct: null, stopPct: 3, trailPct: null });
     expect(r.n).toBe(1);
-    expect(r.perSample[0].exit).toMatchObject({ reason: "期满", date: "2026-08-04", holdDays: 1 });
-    expect(r.perSample[0].exit.pct).toBeCloseTo((9.4 / 9.5 - 1) * 100, 6);
+    // 从买入算：成交日第 1 天、次日第 2 天
+    expect(r.perSample[0].exit).toMatchObject({ reason: "期满", date: "2026-08-05", holdDays: 2 });
+    expect(r.perSample[0].exit.pct).toBeCloseTo((9.8 / 9.5 - 1) * 100, 6);
   });
 });
 
