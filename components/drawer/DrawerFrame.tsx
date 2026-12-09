@@ -49,9 +49,11 @@ export function DrawerFrame({
 
   if (closed) return null;
   return (
-    <div className="fixed inset-0 z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={title}>
+    // 遮罩从侧边栏右沿铺起（--sidebar-w 见 globals.css）：抽屉开着时侧边栏照样能点 ——
+    // 盖住的话点「盘面」实际点中的是遮罩，抽屉被关掉、底下作战台整页重算，看着就是"点了半天没切过去"
+    <div className="fixed inset-y-0 right-0 left-[var(--sidebar-w)] z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={title}>
       <button aria-label="关闭" className="absolute inset-0 bg-black/50 cursor-default" onClick={close} />
-      <aside className="relative h-full w-[min(1180px,94vw)] bg-bg border-l border-line-2 shadow-2xl flex flex-col">
+      <aside className="relative h-full w-[min(1180px,94vw)] max-w-full bg-bg border-l border-line-2 shadow-2xl flex flex-col">
         <header className="flex items-baseline gap-3 px-4 py-2 border-b border-line bg-panel-2">
           <h1 className="text-ink font-medium">{title}</h1>
           {hint ? <span className="text-ink-3 text-[11px]">{hint}</span> : null}

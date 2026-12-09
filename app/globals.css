@@ -104,3 +104,10 @@ table.dense td {
 table.dense tbody tr:hover {
   background: var(--color-panel-2);
 }
+
+/*
+ * 侧边栏当前宽度。抽屉遮罩从这里铺起，侧边栏不被盖住，抽屉开着也能直接切别的抽屉。
+ * 数值与 Sidebar 的 w-52 / w-14 一一对应，改一边要改另一边。
+ */
+:root { --sidebar-w: 13rem; }
+:root:has([data-sidebar="collapsed"]) { --sidebar-w: 3.5rem; }

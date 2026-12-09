@@ -71,10 +71,11 @@ export function Sidebar({ mode, health }: { mode: string; health: { label: strin
       active ? "bg-info/15 text-ink border-l-info" : "border-l-transparent text-ink-2 hover:text-ink hover:bg-panel-2"}`;
 
   return (
-    <aside className={`${collapsed ? "w-14" : "w-52"} shrink-0 h-screen sticky top-0 flex flex-col bg-panel border-r border-line transition-[width] duration-150`}>
+    <aside data-sidebar={collapsed ? "collapsed" : "expanded"} className={`${collapsed ? "w-14" : "w-52"} shrink-0 h-screen sticky top-0 flex flex-col bg-panel border-r border-line transition-[width] duration-150`}>
       <div className={`h-12 flex items-center ${collapsed ? "justify-center" : "px-4 gap-2"} border-b border-line`}>
         {!collapsed ? (
-          <Link href="/" scroll={false} className="flex items-baseline gap-2">
+          <Link href="/" scroll={false} className="flex items-baseline gap-2"
+            onClick={e => { if (open !== null) { e.preventDefault(); close(); } }}>
             <span className="text-ink text-base font-semibold tracking-widest">候潮</span>
             <span className="text-[10px] text-ink-3 tracking-wide">PANTRADER</span>
           </Link>
