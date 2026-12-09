@@ -21,7 +21,7 @@ import type { SortDir } from "@/lib/ui/sort";
  *
  * 三组各有自己的排序选项（评分、建议仓位只对候选有意义，距止损只对持仓有意义），
  * 定义与派生算式在 `lib/ui/cockpit-sort.ts` —— 决策卡上的价位和这里的排序共用同一条算式。
- * 键盘：↑ / ↓ 换票，c 勾选 / 取消对比，v 在决策卡与对比之间切换（焦点在输入框里、或抽屉开着时不拦）。
+ * 键盘：↑ / ↓ 换票，c 勾选 / 取消对比，v 在决策卡与对比之间切换，/ 跳到 K 线代码框，? 快捷键表（焦点在输入框里、或抽屉开着时不拦）。
  */
 
 /** 持仓排最前：手里的票出问题是真金白银，候选没买错过了只是少赚 */
@@ -186,6 +186,39 @@ function SortPick({
   );
 }
 
+/** 快捷键一览。与 Sidebar / DecisionBoard 里真正监听的键保持一致 —— 改键时两边一起改 */
+const KEYS: [string, string][] = [
+  ["↑ / ↓", "列表里换上一只 / 下一只"],
+  ["c", "当前这只加入 / 移出对比（最多 4 只）"],
+  ["v", "决策卡与对比表之间切换"],
+  ["/", "跳到 K 线的代码框，输代码回车看图"],
+  ["1 – 5", "打开抽屉：我的股票、影子盘、盘面、复盘与回测、设置"],
+  ["0", "关掉抽屉，回作战台"],
+  ["r", "立即刷新页面数据"],
+  ["[", "收起 / 展开侧边栏"],
+  ["Esc", "收起展开的明细、关掉这张表"],
+];
+
+function KeyHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <section className="bg-panel border border-line rounded-sm p-3">
+      <div className="flex items-baseline mb-2">
+        <h2 className="text-ink text-[13px] font-medium">快捷键</h2>
+        <span className="ml-2 text-[11px] text-ink-3">焦点在输入框里时不生效</span>
+        <button type="button" onClick={onClose} className="ml-auto text-ink-3 hover:text-ink" aria-label="关闭快捷键表">×</button>
+      </div>
+      <dl className="grid grid-cols-[5rem_1fr] md:grid-cols-[5rem_1fr_5rem_1fr] gap-x-3 gap-y-1 text-[12px]">
+        {KEYS.map(([k, d]) => (
+          <div key={k} className="contents">
+            <dt><kbd className="num text-ink border border-line-2 rounded-sm px-1.5 bg-panel-2">{k}</kbd></dt>
+            <dd className="text-ink-2">{d}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 const GROUP_STYLE: Record<ItemGroup, { title: string; bar: string; empty: string }> = {
   候选: { title: "今日候选", bar: "bg-up", empty: "今日无买入候选" },
   持仓: { title: "持仓", bar: "bg-info", empty: "没有持仓" },
@@ -195,6 +228,7 @@ const GROUP_STYLE: Record<ItemGroup, { title: string; bar: string; empty: string
 export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; emptyNote: string }) {
   const [sel, setSel] = useState<string | null>(null);
   const [view, setView] = useState<"card" | "compare">("card");
+  const [help, setHelp] = useState(false);
   const [cmp, setCmp] = useState<string[]>([]);
   const [sorts, setSorts] = useState<Partial<Record<ItemGroup, { key: string; dir: SortDir }>>>(DEFAULT_SORTS);
 
@@ -257,6 +291,13 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (document.querySelector("[role=dialog]")) return;   // 抽屉开着时不抢它的按键
+      if (e.key === "/") {
+        const el = document.getElementById("chart-code") as HTMLInputElement | null;
+        if (el) { e.preventDefault(); el.focus(); el.select(); el.scrollIntoView({ block: "nearest" }); }
+        return;
+      }
+      if (e.key === "?") { setHelp(h => !h); return; }
+      if (e.key === "Escape") { setHelp(false); return; }
       if (e.key === "c" && cur) { toggleCmp(cur.key); return; }
       if (e.key === "v") { setView(v => (v === "card" ? "compare" : "card")); return; }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -333,8 +374,11 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
           {cmpList.length > 0 ? (
             <button type="button" onClick={() => setCmp([])} className="ml-auto mb-1 text-[11px] text-ink-3 hover:text-ink">清空对比</button>
           ) : null}
-          <span className={`${cmpList.length > 0 ? "" : "ml-auto"} mb-1.5 text-[11px] text-ink-3`}>v 切换</span>
+          <button type="button" onClick={() => setHelp(h => !h)} aria-expanded={help}
+            className={`${cmpList.length > 0 ? "" : "ml-auto"} mb-1 text-[11px] text-ink-3 hover:text-ink border border-line-2 rounded-sm px-1.5`}
+            title="快捷键（?）">快捷键 ?</button>
         </div>
+        {help ? <KeyHelp onClose={() => setHelp(false)} /> : null}
         {view === "compare" ? <Compare list={cmpList} onOpen={k => { setSel(k); setView("card"); }} onDrop={k => toggleCmp(k)} />
           : cur ? <Hero it={cur} cmp={cmp.includes(cur.key)} cmpFull={cmp.length >= 4} onCmp={() => toggleCmp(cur.key)} /> : (
             <section className="bg-panel border border-line rounded-sm p-6 text-ink-3">{emptyNote}</section>

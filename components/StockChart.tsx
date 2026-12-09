@@ -231,8 +231,8 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
         const v = input.trim();
         if (/^\d{6}$/.test(v)) { if (v !== code) setLevels(undefined); setCode(v); setErr(null); } else setErr("代码必须是 6 位数字");
       }}>
-        <input value={input} onChange={e => setInput(e.target.value)} placeholder="600519" inputMode="numeric"
-          className="num w-28 bg-panel-2 border border-line-2 rounded-sm px-2 py-1 text-ink" />
+        <input id="chart-code" value={input} onChange={e => setInput(e.target.value)} placeholder="600519（/ 聚焦）" inputMode="numeric"
+          className="num w-36 bg-panel-2 border border-line-2 rounded-sm px-2 py-1 text-ink" />
         <button type="submit" className="border border-line-2 rounded-sm px-2 py-1 text-ink-2 hover:text-ink">载入</button>
         {data ? <span className="text-ink">{data.code} {data.name ?? ""}</span> : null}
         {loading ? <span className="text-ink-3">读取中…</span> : null}
