@@ -5,6 +5,7 @@ import { CycleStageLight } from "@/components/CycleStage";
 import { ShadowSummary } from "@/components/ShadowPanel";
 import { FactorTable } from "@/components/SignalCardView";
 import { DecisionBoard } from "@/components/cockpit/DecisionBoard";
+import { EnvStrip, type EnvSeg } from "@/components/cockpit/EnvStrip";
 import { readDb, dbUnavailable } from "@/lib/ui/db";
 import { fmtTs, gearClass } from "@/lib/ui/format";
 import { unavailable, ztStats } from "@/lib/ui/derive";
@@ -19,34 +20,18 @@ import { MoodBar } from "@/components/MoodBar";
 
 /**
  * 作战台 —— 系统唯一的主页：
- *   顶部一排：盘面环境 —— 今天能不能买（档位）、周期在哪一段（阶段）、盘面温度、影子盘，明细点开看
+ *   顶部一行：盘面环境 —— 档位与目标仓位、周期阶段、涨停温度、影子盘待批、信号卡警告；明细点开在条下展开
  *   主体：左边自选列表（今日候选 / 持仓 / 观察池），右边选中那只的决策卡或几只的对比表，下面 K 线
  * 其余功能都是右侧抽屉（lib/ui/drawers.ts），从左侧导航打开。
  *
  * 本页不做任何决策计算：档位、候选、建议全部来自策略引擎。
  */
 
-function Card({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="bg-panel border border-line rounded-sm">
-      <header className="flex items-baseline gap-2 px-3 py-2 border-b border-line">
-        <h2 className="text-ink font-medium">{title}</h2>
-        <div className="ml-auto text-[11px] text-ink-3">{right}</div>
-      </header>
-      <div className="p-3">{children}</div>
-    </section>
-  );
-}
-
 const STAGE_TONE: Record<string, string> = { 冰点: "text-info", 启动: "text-up", 发酵: "text-up", 高潮: "text-warn", 退潮: "text-down" };
 
-function Tile({ label, value, tone }: { label: string; value: ReactNode; tone?: string }) {
-  return (
-    <div className="bg-panel-2 rounded-sm px-2 py-1.5 text-center">
-      <div className="text-[10px] text-ink-3">{label}</div>
-      <div className={`num text-base ${tone ?? "text-ink"}`}>{value}</div>
-    </div>
-  );
+/** 环境条上一格的小标签 + 值 */
+function Lbl({ children }: { children: ReactNode }) {
+  return <span className="text-[11px] text-ink-3">{children}</span>;
 }
 
 export default function CockpitView() {
@@ -80,77 +65,100 @@ export default function CockpitView() {
     try { return intradayMood(db, asOf); } catch { return null; }
   })();
 
+  const pending = shadow.available ? shadow.status?.pending ?? null : null;
+  const hasGap = warns.some(w => w.includes("缺口"));
+
+  const segs: EnvSeg[] = [
+    {
+      id: "gear",
+      title: env ? env.reasons.join("；") : undefined,
+      summary: env === null ? <span className="text-ink-3 text-[12px]">档位不可用</span> : (
+        <>
+          <Lbl>档位</Lbl>
+          <span className={`text-lg font-semibold leading-none ${gearClass(env.gear)}`}>{env.gear}</span>
+          <span className="text-[12px] text-ink-2">仓位 <span className="num text-ink">{(env.targetPosition * 100).toFixed(0)}%</span></span>
+          {env.gear === "防守" ? <span className="text-down text-[11px]">0 仓，不是轻仓</span> : null}
+          <span className="text-[11px] text-ink-3 max-w-[16rem] truncate">{env.reasons[0] ?? ""}</span>
+          {env.lowConfidenceFactors.length > 0 ? <span className="text-[11px] text-warn">低置信 {env.lowConfidenceFactors.length}</span> : null}
+        </>
+      ),
+      panel: env === null ? <EmptyState u={card as any} compact /> : (
+        <div className="flex flex-col gap-1.5">
+          <ul className="text-[12px] text-ink-2 leading-5 list-disc pl-4">{env.reasons.map((r, k) => <li key={k}>{r}</li>)}</ul>
+          {env.lowConfidenceFactors.length > 0 ? <p className="text-[11px] text-warn">低置信：{env.lowConfidenceFactors.join(" ")}（情绪类因子由日线代理重建）</p> : null}
+          <FactorTable factors={env.factors} />
+        </div>
+      ),
+    },
+    {
+      id: "stage",
+      summary: stage === null || !stage.available ? <><Lbl>阶段</Lbl><span className="text-[12px] text-ink-3">不可用</span></> : (
+        <>
+          <Lbl>阶段</Lbl>
+          <span className={`text-[13px] font-medium ${STAGE_TONE[stage.stage ?? ""] ?? "text-ink-3"}`}>{stage.stage ?? stage.label}</span>
+          {stage.stage ? <span className="text-[11px] text-ink-3">第 <span className="num text-ink-2">{stage.days ?? "—"}</span> 天</span> : null}
+        </>
+      ),
+      panel: stage === null ? <EmptyState u={cfg as any} compact /> : !stage.available ? <EmptyState u={stage} compact /> : (
+        <div className="flex flex-col gap-2">
+          <p className="text-[11px] text-ink-3">按 {stage.date} 收盘 · 热度 <span className="num text-ink-2">{stage.heat?.toFixed(2) ?? "—"}</span>{timerInUse ? "" : " · 正式策略目前不按阶段定档"}</p>
+          <CycleStageLight s={stage} timerInUse={timerInUse} />
+        </div>
+      ),
+    },
+    {
+      id: "zt",
+      summary: (
+        <>
+          <Lbl>涨停</Lbl><span className="num text-[13px] text-up">{zt.count}</span>
+          <Lbl>最高板</Lbl><span className="num text-[13px] text-up">{zt.maxLbc}</span>
+          <Lbl>炸板</Lbl><span className="num text-[13px] text-down">{zt.openTimesTotal}</span>
+        </>
+      ),
+      title: ztDate ? `涨停池 ${ztDate}` : "没有涨停池数据",
+      panel: (
+        <p className="text-[12px] text-ink-2">
+          {ztDate ?? "无数据"} · 涨停 {zt.count} · 最高板 {zt.maxLbc} · 连板 {zt.ladder.length} 只 · 炸板 {zt.openTimesTotal} 次。
+          <Link href="/market" scroll={false} className="ml-2 text-info">打开盘面（3）</Link>
+        </p>
+      ),
+    },
+    {
+      id: "shadow",
+      alert: pending ? "warn" : undefined,
+      summary: (
+        <>
+          <Lbl>影子盘</Lbl>
+          {!shadow.available ? <span className="text-[12px] text-ink-3">不可用</span>
+            : pending ? <span className="text-[12px] text-warn">待批 #{pending.id}</span>
+            : <span className="text-[12px] text-ink-2">无待批</span>}
+        </>
+      ),
+      panel: !shadow.available ? <EmptyState u={shadow} compact /> : (
+        <div className="flex flex-col gap-2">
+          <ShadowSummary v={shadow} />
+          <Link href="/shadow" scroll={false} className="text-[11px] text-info">打开影子盘（2）</Link>
+        </div>
+      ),
+    },
+  ];
+  if (warns.length > 0) {
+    segs.push({
+      id: "warn",
+      alert: hasGap ? "danger" : "warn",
+      summary: <span className={`text-[12px] ${hasGap ? "text-danger" : "text-warn"}`}>警告 {warns.length}{hasGap ? " · 含数据缺口" : ""}</span>,
+      panel: <ul className="list-disc pl-4 text-[12px] text-ink-2 leading-5">{warns.map((w, k) => <li key={k}>{w}</li>)}</ul>,
+    });
+  }
+
   return (
     <div className="flex flex-col gap-3">
+      {/* ── 顶部：盘面环境压成一行，明细点开在条下展开 ── */}
+      <EnvStrip segs={segs} right={cfg.available
+        ? <Link href="/settings" scroll={false} className="text-info" title="当前策略配置">{cfg.config.名称 ?? cfg.config.id}@{cfg.config.version}</Link>
+        : null} />
+
       <MoodBar mood={mood} />
-
-      {/* ── 顶部：盘面环境，一排紧凑卡片；明细点开看 ── */}
-      <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-4 gap-3 items-start">
-        <Card title="环境档位" right={
-          cfg.available ? <Link href="/settings" scroll={false} className="text-info">{cfg.config.名称 ?? cfg.config.id}@{cfg.config.version}</Link> : null
-        }>
-          {env === null ? <EmptyState u={card as any} compact /> : (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-baseline gap-3">
-                <span className={`text-2xl font-semibold ${gearClass(env.gear)}`}>{env.gear}</span>
-                <span className="text-ink-2">目标仓位 <span className="num text-ink">{(env.targetPosition * 100).toFixed(0)}%</span></span>
-                {env.gear === "防守" ? <span className="text-down text-[11px]">0 仓，不是轻仓</span> : null}
-              </div>
-              <p className="text-[12px] text-ink-2 truncate" title={env.reasons.join("；")}>{env.reasons[0] ?? "—"}</p>
-              <details>
-                <summary className="cursor-pointer text-[11px] text-ink-3">
-                  归因 {env.reasons.length} 条 · 因子 {env.factors.length} 个
-                  {env.lowConfidenceFactors.length > 0 ? <span className="text-warn"> · 低置信 {env.lowConfidenceFactors.length}</span> : null}
-                </summary>
-                <ul className="mt-1 text-[12px] text-ink-2 leading-5 list-disc pl-4">{env.reasons.map((r, k) => <li key={k}>{r}</li>)}</ul>
-                {env.lowConfidenceFactors.length > 0 ? <p className="mt-1 text-[11px] text-warn">低置信：{env.lowConfidenceFactors.join(" ")}（情绪类因子由日线代理重建）</p> : null}
-                <FactorTable factors={env.factors} />
-              </details>
-            </div>
-          )}
-        </Card>
-
-        <Card title="情绪阶段" right={stage && stage.available ? `按 ${stage.date} 收盘` : null}>
-          {stage === null ? <EmptyState u={cfg as any} compact /> : !stage.available ? <EmptyState u={stage} compact /> : (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-baseline gap-3">
-                <span className={`text-2xl font-semibold ${STAGE_TONE[stage.stage ?? ""] ?? "text-ink-3"}`}>{stage.stage ?? stage.label}</span>
-                {stage.stage ? <span className="text-ink-2">已持续 <span className="num text-ink">{stage.days ?? "—"}</span> 天 · 热度 <span className="num text-ink">{stage.heat?.toFixed(2) ?? "—"}</span></span> : null}
-              </div>
-              <div className="flex gap-1">
-                {["冰点", "启动", "发酵", "高潮", "退潮"].map(k => (
-                  <span key={k} className={`flex-1 text-center text-[11px] rounded-sm border py-0.5 ${k === stage.stage ? `border-current ${STAGE_TONE[k]} bg-panel-2` : "border-line text-ink-3"}`}>{k}</span>
-                ))}
-              </div>
-              <details>
-                <summary className="cursor-pointer text-[11px] text-ink-3">近 10 日轨迹与七项分位{timerInUse ? "" : " · 正式策略目前不按阶段定档"}</summary>
-                <div className="mt-1"><CycleStageLight s={stage} timerInUse={timerInUse} /></div>
-              </details>
-            </div>
-          )}
-        </Card>
-
-        <Card title="盘面温度" right={<Link href="/market" scroll={false} className="text-info">{ztDate ?? "无数据"} →</Link>}>
-          <div className="grid grid-cols-4 gap-1.5">
-            <Tile label="涨停" value={zt.count} tone="text-up" />
-            <Tile label="最高板" value={zt.maxLbc} tone="text-up" />
-            <Tile label="连板" value={zt.ladder.length} />
-            <Tile label="炸板" value={zt.openTimesTotal} tone="text-down" />
-          </div>
-          {warns.length > 0 ? (
-            <details className="mt-2">
-              <summary className="cursor-pointer text-[11px] text-warn">
-                信号卡警告 {warns.length} 条{warns.some(w => w.includes("缺口")) ? <span className="text-danger"> · 含数据缺口</span> : null}
-              </summary>
-              <ul className="mt-1 list-disc pl-4 text-[11px] text-ink-2 leading-5">{warns.map((w, k) => <li key={k}>{w}</li>)}</ul>
-            </details>
-          ) : null}
-        </Card>
-
-        <Card title="影子盘" right={<Link href="/shadow" scroll={false} className="text-info">详情 →</Link>}>
-          {!shadow.available ? <EmptyState u={shadow} compact /> : <ShadowSummary v={shadow} />}
-        </Card>
-      </div>
 
       {/* ── 主体：自选列表 | 决策卡 / 对比 + K 线 ── */}
       {!card.available ? <EmptyState u={card} /> : (
