@@ -6,7 +6,7 @@ import type { CockpitItem, ItemGroup } from "@/lib/ui/adapters/cockpit";
 import { StockChart } from "@/components/StockChart";
 import { Hero, HINT_TONE, TONE_TEXT, pctTxt, px } from "@/components/cockpit/Hero";
 import { distanceChip } from "@/lib/ui/cockpit-levels";
-import { openChart } from "@/components/ChartLink";
+import { CHART_EVENT, openChart, takePendingChart, type ChartRequest } from "@/components/ChartLink";
 import {
   NO_SORT, applyGroupSort, findSortOption, initialDir, rel, sortOptionsFor,
 } from "@/lib/ui/cockpit-sort";
@@ -191,7 +191,7 @@ const KEYS: [string, string][] = [
   ["↑ / ↓", "列表里换上一只 / 下一只"],
   ["c", "当前这只加入 / 移出对比（最多 4 只）"],
   ["v", "决策卡与对比表之间切换"],
-  ["/", "跳到 K 线的代码框，输代码回车看图"],
+  ["/ 或 ⌘K", "键盘精灵：敲代码或名称跳到它的 K 线；0–5 跳抽屉"],
   ["1 – 5", "打开抽屉：我的股票、影子盘、盘面、复盘与回测、设置"],
   ["0", "关掉抽屉，回作战台"],
   ["r", "立即刷新页面数据"],
@@ -286,16 +286,32 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
     if (cur) openChart({ code: cur.code, levels: { trigger: cur.triggerPx, stop: cur.stopPx, target: cur.targetPx } });
   }, [cur?.key]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 别处（键盘精灵、"看图"按钮）换了票：这只在列表里的话顺带选中它，决策卡跟着换
+  useEffect(() => {
+    const on = (e: Event) => {
+      const code = (e as CustomEvent<ChartRequest>).detail?.code;
+      // 同一只票可能同时在持仓和候选里：当前选中的已经是它就别动，免得点候选那行被拽回持仓行
+      setSel(prev => {
+        if (items.find(i => i.key === prev)?.code === code) return prev;
+        return items.find(i => i.code === code)?.key ?? prev;
+      });
+    };
+    window.addEventListener(CHART_EVENT, on);
+    return () => window.removeEventListener(CHART_EVENT, on);
+  }, [items]);
+
+  // 从抽屉里用键盘精灵换的票：作战台若是刚重新挂上的，事件已经错过了，这里补一次。
+  // 必须排在上面两个 effect 之后：先让"选中第一只"的那次换票发出去，再用这张覆盖它
+  useEffect(() => {
+    const p = takePendingChart();
+    if (p) openChart(p);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (document.querySelector("[role=dialog]")) return;   // 抽屉开着时不抢它的按键
-      if (e.key === "/") {
-        const el = document.getElementById("chart-code") as HTMLInputElement | null;
-        if (el) { e.preventDefault(); el.focus(); el.select(); el.scrollIntoView({ block: "nearest" }); }
-        return;
-      }
       if (e.key === "?") { setHelp(h => !h); return; }
       if (e.key === "Escape") { setHelp(false); return; }
       if (e.key === "c" && cur) { toggleCmp(cur.key); return; }

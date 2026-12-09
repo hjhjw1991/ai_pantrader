@@ -5,6 +5,7 @@ import { Sidebar } from "@/components/shell/Sidebar";
 import { TopBar } from "@/components/shell/TopBar";
 import { DrawerGate } from "@/components/drawer/DrawerGate";
 import { ChunkReloadGuard } from "@/components/ChunkReloadGuard";
+import { KeyWizard } from "@/components/shell/KeyWizard";
 import { chunkGuardInlineScript } from "@/lib/ui/chunk-guard";
 import { systemStatus } from "@/lib/ui/status";
 
@@ -53,6 +54,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             {/* 滚动发生在主区里：侧边栏与顶栏始终在视野里 */}
             <main className="flex-1 overflow-y-auto p-3">{children}</main>
           </div>
+          <KeyWizard />
         </DrawerGate>
       </body>
     </html>
