@@ -1,7 +1,8 @@
 "use client";
 
-import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { parsePrefill } from "@/lib/ui/fill-prefill";
 
 /**
  * 所有写操作的表单。
@@ -312,6 +313,19 @@ export function ManualFillForm({ accountIds }: { accountIds: string[] }) {
     stopPx: "",
     thesis: "",
   });
+  const sp = useSearchParams();
+  const pxRef = useRef<HTMLInputElement | null>(null);
+  const [prefilled, setPrefilled] = useState<string | null>(null);
+
+  // 从决策卡"回填成交"过来：带上代码/方向/账户/计划止损，光标落在成交价上（成交价必须自己填）
+  const spKey = sp?.toString() ?? "";
+  useEffect(() => {
+    const p = sp ? parsePrefill(new URLSearchParams(spKey), accountIds) : null;
+    if (!p) return;
+    setF(prev => ({ ...prev, code: p.code, side: p.side, accountId: p.accountId ?? prev.accountId, stopPx: p.stopPx ?? "", px: "", qty: "" }));
+    setPrefilled(p.code);
+    requestAnimationFrame(() => { pxRef.current?.focus(); pxRef.current?.scrollIntoView({ block: "center" }); });
+  }, [spKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (accountIds.length === 0) {
     return (
@@ -378,6 +392,7 @@ export function ManualFillForm({ accountIds }: { accountIds: string[] }) {
         <span className="text-ink-3 text-[11px]">成交价</span>
         <input
           className={`${inputCls} w-24`}
+          ref={pxRef}
           value={f.px}
           onChange={(e) => setF({ ...f, px: e.target.value })}
           inputMode="decimal"
@@ -416,6 +431,11 @@ export function ManualFillForm({ accountIds }: { accountIds: string[] }) {
         回填成交
       </button>
       <Msg msg={msg} pending={pending} />
+      {prefilled ? (
+        <p className="basis-full text-[11px] text-info">
+          已从决策卡带入 {prefilled}：核对方向和账户，成交价、数量按券商成交记录填。
+        </p>
+      ) : null}
     </form>
   );
 }

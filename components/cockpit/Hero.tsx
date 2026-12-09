@@ -3,6 +3,7 @@
 import Link from "next/link";
 import type { CockpitItem } from "@/lib/ui/adapters/cockpit";
 import { rel } from "@/lib/ui/cockpit-sort";
+import { fillHref } from "@/lib/ui/fill-prefill";
 import { ladderPos } from "@/lib/ui/cockpit-levels";
 
 /**
@@ -119,7 +120,7 @@ export function Hero({ it, cmp, cmpFull, onCmp }: { it: CockpitItem; cmp: boolea
             className={`text-[12px] border rounded-sm px-2 py-0.5 ${cmp ? "border-info text-info" : "border-line-2 text-ink-2 hover:text-ink disabled:opacity-40"}`}>
             {cmp ? "已在对比" : "加入对比"}
           </button>
-          <Link href="/positions" scroll={false} className="text-[12px] border border-info/60 bg-info/10 rounded-sm px-2 py-0.5 text-info hover:bg-info/20">回填成交</Link>
+          <Link href={fillHref(it)} scroll={false} title="带上代码、方向、账户、止损；成交价与数量自己填" className="text-[12px] border border-info/60 bg-info/10 rounded-sm px-2 py-0.5 text-info hover:bg-info/20">回填成交</Link>
         </span>
       </div>
       <p className="px-4 mt-1 text-[13px] leading-6 text-ink-2 line-clamp-2" title={why}>{why || "—"}</p>
