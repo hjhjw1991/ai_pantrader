@@ -1,7 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useBusyNav } from "@/components/shell/BusyIndicator";
 import { closedFlagAfterNav, drawerAt, drawerClosed } from "@/lib/ui/drawers";
 
 /**
@@ -47,7 +48,8 @@ export function useDrawerGate(): Gate {
 
 export function DrawerGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
+  // 关抽屉后作战台要在服务端重算一遍：走 busy 导航，期间顶部有「加载中」
+  const nav = useBusyNav();
   const [closedFlag, setClosedFlag] = useState(false);
   /** 当前开着的抽屉；null = 站在作战台上 */
   const drawer = drawerAt(pathname);
@@ -68,8 +70,8 @@ export function DrawerGate({ children }: { children: ReactNode }) {
 
   const close = useCallback(() => {
     setClosedFlag(true);
-    router.push("/", { scroll: false });
-  }, [router]);
+    nav.push("/");
+  }, [nav]);
 
   const value = useMemo(() => ({ closed, close }), [closed, close]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

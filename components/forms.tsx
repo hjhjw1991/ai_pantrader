@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
+import { useReportBusy } from "@/components/shell/BusyIndicator";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { parsePrefill } from "@/lib/ui/fill-prefill";
 
@@ -27,6 +28,7 @@ function useSubmit() {
    */
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
+  useReportBusy(pending || busy);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   async function send(url: string, method: string, body: unknown) {

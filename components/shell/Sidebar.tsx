@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useBusyNav } from "@/components/shell/BusyIndicator";
 import { useEffect, useState } from "react";
 import { DRAWERS, drawerAt, type DrawerIcon } from "@/lib/ui/drawers";
 import { useDrawerGate } from "@/components/drawer/DrawerGate";
@@ -37,7 +38,7 @@ const KEY = "pt:sidebar-collapsed";
 
 export function Sidebar({ mode, health }: { mode: string; health: { label: string; tone: string } }) {
   const pathname = usePathname();
-  const router = useRouter();
+  const nav = useBusyNav();
   const { close } = useDrawerGate();
   const open = drawerAt(pathname);
   const [collapsed, setCollapsed] = useState(false);
@@ -57,14 +58,14 @@ export function Sidebar({ mode, health }: { mode: string; health: { label: strin
       const tag = t?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t?.isContentEditable) return;
       const hit = DRAWERS.find(d => d.key === e.key);
-      if (hit) { open === hit.slug ? close() : router.push(`/${hit.slug}`, { scroll: false }); return; }
+      if (hit) { open === hit.slug ? close() : nav.push(`/${hit.slug}`); return; }
       if (e.key === "0") close();
-      if (e.key === "r") router.refresh();
+      if (e.key === "r") nav.refresh();
       if (e.key === "[") toggle();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, close, router]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, close, nav]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const item = (active: boolean) =>
     `flex items-center gap-3 h-10 ${collapsed ? "justify-center px-0" : "px-4"} text-[13px] border-l-2 ${

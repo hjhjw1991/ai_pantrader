@@ -6,6 +6,7 @@ import { TopBar } from "@/components/shell/TopBar";
 import { DrawerGate } from "@/components/drawer/DrawerGate";
 import { ChunkReloadGuard } from "@/components/ChunkReloadGuard";
 import { KeyWizard } from "@/components/shell/KeyWizard";
+import { BusyProvider } from "@/components/shell/BusyIndicator";
 import { chunkGuardInlineScript } from "@/lib/ui/chunk-guard";
 import { systemStatus } from "@/lib/ui/status";
 
@@ -47,6 +48,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       </head>
       <body className="h-screen overflow-hidden flex bg-bg text-ink">
         <ChunkReloadGuard />
+        <BusyProvider>
         <DrawerGate>
           <Sidebar mode={s.executionMode === "paper" ? "paper 模拟" : "manual 手工"} health={health} />
           <div className="flex-1 min-w-0 flex flex-col">
@@ -56,6 +58,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           </div>
           <KeyWizard />
         </DrawerGate>
+        </BusyProvider>
       </body>
     </html>
   );

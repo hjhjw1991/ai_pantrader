@@ -111,3 +111,8 @@ table.dense tbody tr:hover {
  */
 :root { --sidebar-w: 13rem; }
 :root:has([data-sidebar="collapsed"]) { --sidebar-w: 3.5rem; }
+
+/* 全局等待提示（components/shell/BusyIndicator.tsx）：细条来回扫 + 鼠标转圈 */
+@keyframes pt-busy-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.pt-busy-bar { animation: pt-busy-sweep 1s ease-in-out infinite; }
+html.pt-busy, html.pt-busy body { cursor: progress; }

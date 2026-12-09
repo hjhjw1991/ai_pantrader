@@ -1,6 +1,7 @@
 "use client";
 
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
+import { useBusyNav } from "@/components/shell/BusyIndicator";
 import { useEffect, useRef, useState } from "react";
 import { openChart, openChartAcrossNav } from "@/components/ChartLink";
 import { useDrawerGate } from "@/components/drawer/DrawerGate";
@@ -28,7 +29,7 @@ export function KeyWizard() {
   /** 结果还没回来就按了回车：记下来，等这次输入的结果到了直接跳第一条（快手敲完就回车很常见） */
   const [enterWaiting, setEnterWaiting] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
-  const router = useRouter();
+  const nav = useBusyNav();
   const pathname = usePathname();
   const { close } = useDrawerGate();
 
@@ -76,7 +77,7 @@ export function KeyWizard() {
     setOpen(false);
     if (h.kind === "func") {
       if (h.f.slug === null) { if (drawerAt(pathname)) close(); }
-      else router.push(`/${h.f.slug}`, { scroll: false });
+      else nav.push(`/${h.f.slug}`);
       return;
     }
     if (drawerAt(pathname)) { close(); openChartAcrossNav({ code: h.s.code }); }

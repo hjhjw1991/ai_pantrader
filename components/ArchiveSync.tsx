@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useTransition } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { useReportBusy } from "@/components/shell/BusyIndicator";
 import type { ReportSummary } from "@/lib/ui/queries";
 import { parseArchiveRows } from "@/components/archive-list";
 
@@ -88,6 +89,7 @@ export function useArchiveRefresh() {
   // router.refresh() 返回 void，等不到它完成，只有 transition 的 pending 说得出
   // "服务端重渲染还在路上"（同 components/forms.tsx 的 useSubmit）
   const [refreshing, startTransition] = useTransition();
+  useReportBusy(refreshing);
   const { setRows, gate } = useContext(Ctx);
 
   const refresh = async (): Promise<boolean> => {

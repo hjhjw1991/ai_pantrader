@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { useReportBusy } from "@/components/shell/BusyIndicator";
 
 /**
  * 抽屉里的页签。**只有当前页签在服务端渲染**，内容由调用方按 `?tab=` 选好传进来。
@@ -19,6 +20,7 @@ export function DrawerTabs({ labels, active, children }: {
   const router = useRouter();
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
+  useReportBusy(pending);
   const [target, setTarget] = useState(active);
   const shown = pending ? target : active;
 
