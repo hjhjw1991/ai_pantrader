@@ -9,7 +9,7 @@ import type { QuickFunction, QuickSecurity } from "@/lib/ui/quick-search";
 
 /**
  * 键盘精灵（同花顺 / 通达信 / TradingView 都有的那个框）：任何界面按 / 或 Ctrl/⌘+K 唤出，
- * 敲代码或名称，↑↓ 选、回车跳。股票 → K 线换成它（在决策列表里的顺带选中那一行）；
+ * 敲代码、名称或拼音首字母，↑↓ 选、回车跳。股票 → K 线换成它（在决策列表里的顺带选中那一行）；
  * 功能 → 和侧边栏同号的抽屉。
  *
  * 不用"直接敲数字就弹出"：侧边栏的 0–5 已经是抽屉快捷键，A 股代码又以 0/3/6 开头，两者必然打架。
@@ -25,6 +25,8 @@ export function KeyWizard() {
   const [err, setErr] = useState<string | null>(null);
   /** hits 对应的是哪次输入：去抖/请求途中不显示"没有匹配" */
   const [doneFor, setDoneFor] = useState("");
+  /** 结果还没回来就按了回车：记下来，等这次输入的结果到了直接跳第一条（快手敲完就回车很常见） */
+  const [enterWaiting, setEnterWaiting] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
   const router = useRouter();
   const pathname = usePathname();
@@ -45,7 +47,7 @@ export function KeyWizard() {
   }, []);
 
   useEffect(() => {
-    if (open) { setQ(""); setHits([]); setIdx(0); setErr(null); requestAnimationFrame(() => input.current?.focus()); }
+    if (open) { setEnterWaiting(false); setQ(""); setHits([]); setIdx(0); setErr(null); requestAnimationFrame(() => input.current?.focus()); }
   }, [open]);
 
   // 去抖 120ms；新输入作废旧请求，免得慢的旧结果盖住新的
@@ -65,6 +67,10 @@ export function KeyWizard() {
     return () => { clearTimeout(t); ac.abort(); };
   }, [q, open]);
 
+  useEffect(() => {
+    if (enterWaiting && q.trim() && doneFor === q.trim()) { setEnterWaiting(false); pick(hits[0]); }
+  }, [enterWaiting, doneFor, hits]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const pick = (h: Hit | undefined) => {
     if (!h) return;
     setOpen(false);
@@ -82,13 +88,17 @@ export function KeyWizard() {
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] bg-black/40" onMouseDown={() => setOpen(false)}>
       <div role="dialog" aria-label="键盘精灵" className="w-[420px] bg-panel border border-line-2 shadow-2xl" onMouseDown={e => e.stopPropagation()}>
         <input
-          ref={input} value={q} onChange={e => setQ(e.target.value)} placeholder="代码 / 名称；数字 0–5 跳抽屉"
+          ref={input} value={q} onChange={e => { setQ(e.target.value); setEnterWaiting(false); }} placeholder="代码 / 名称 / 拼音首字母；数字 0–5 跳抽屉"
           className="w-full h-11 px-3 bg-bg text-[15px] text-ink outline-none border-b border-line placeholder:text-ink-3"
           onKeyDown={e => {
             if (e.key === "Escape") { e.preventDefault(); setOpen(false); }
             else if (e.key === "ArrowDown") { e.preventDefault(); setIdx(i => Math.min(hits.length - 1, i + 1)); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setIdx(i => Math.max(0, i - 1)); }
-            else if (e.key === "Enter") { e.preventDefault(); pick(hits[idx]); }
+            else if (e.key === "Enter") {
+              e.preventDefault();
+              // 列表还是上一次输入的结果时不能照着选，否则会跳到别的票
+              if (doneFor === q.trim()) pick(hits[idx]); else if (q.trim()) setEnterWaiting(true);
+            }
           }}
         />
         <ul className="max-h-[360px] overflow-y-auto py-1 text-[13px]">

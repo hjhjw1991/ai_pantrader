@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { openDb } from "@/lib/db";
 import { runMigrations } from "@/lib/db/migrate";
-import { matchFunctions, quickSearch, rankSecurities, type QuickSecurity } from "@/lib/ui/quick-search";
+import { initialsOf, matchFunctions, quickSearch, rankSecurities, type QuickSecurity } from "@/lib/ui/quick-search";
 
 const s = (code: string, name: string, delisted = false): QuickSecurity => ({ code, name, delisted });
 
@@ -34,6 +34,25 @@ describe("rankSecurities", () => {
 
   it("字母不分大小写", () => {
     expect(rankSecurities([s("000002", "万科A")], "a").map(x => x.code)).toEqual(["000002"]);
+  });
+});
+
+describe("拼音首字母", () => {
+  it("取首字母，多音字按词处理，非字母数字去掉", () => {
+    expect(initialsOf("贵州茅台")).toBe("GZMT");
+    expect(initialsOf("重庆啤酒")).toBe("CQPJ");
+    expect(initialsOf("*ST长药")).toBe("STCY");
+    expect(initialsOf("万科A")).toBe("WKA");
+  });
+
+  it("首字母完全相同排第一，首字母开头先于包含", () => {
+    const rows = [
+      { code: "600519", name: "贵州茅台", delisted: false, py: "GZMT" },
+      { code: "000001", name: "某某GZMT", delisted: false, py: "MMGZMT" },
+      { code: "600000", name: "贵州茅台酒", delisted: false, py: "GZMTJ" },
+    ];
+    expect(rankSecurities(rows, "gzmt").map(r => r.code)).toEqual(["600519", "600000", "000001"]);
+    expect(rankSecurities(rows, "gzmt")[0]).toEqual({ code: "600519", name: "贵州茅台", delisted: false });
   });
 });
 
@@ -68,5 +87,7 @@ describe("quickSearch（真库）", () => {
     // 在市的都排在退市前：名称"票6"（名称包含）先于只是代码里带 6 的
     expect(quickSearch(db, "6", "2026-12-09", 3).map(x => x.code)).toEqual(["600000", "600002", "001606"]);
     expect(quickSearch(db, "浦发", "2026-12-09").map(x => x.code)).toEqual(["600000"]);
+    expect(quickSearch(db, "pfyh", "2026-12-09").map(x => x.code)).toEqual(["600000"]);
+    expect(quickSearch(db, "HD", "2026-12-09").map(x => [x.code, x.delisted])).toEqual([["600001", true]]);
   });
 });
