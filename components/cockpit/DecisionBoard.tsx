@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { CockpitItem, ItemGroup } from "@/lib/ui/adapters/cockpit";
 import { StockChart } from "@/components/StockChart";
+import { Hero, HINT_TONE, TONE_TEXT, pctTxt, px } from "@/components/cockpit/Hero";
+import { distanceChip } from "@/lib/ui/cockpit-levels";
 import { openChart } from "@/components/ChartLink";
 import {
   NO_SORT, applyGroupSort, findSortOption, initialDir, rel, sortOptionsFor,
@@ -11,7 +13,7 @@ import {
 import type { SortDir } from "@/lib/ui/sort";
 
 /**
- * 作战台的主体：左边自选列表（候选 / 持仓 / 观察三组，各自成块），右边是选中那只的决策卡或几只的对比表，下面是 K 线。
+ * 作战台的主体：左边自选列表（持仓 / 候选 / 观察三组，各自成块，默认按离止损 / 离触发价排），右边是选中那只的决策卡或几只的对比表，下面是 K 线。
  *
  * 列表放在决策卡旁边而不是下面：换一只看一眼，眼睛不用上下跑。
  * 决策卡只摆引擎已经给出的结论：大字是结论，价位卡是执行要用的数，技术面提示单独一块、标明参考。
@@ -22,17 +24,18 @@ import type { SortDir } from "@/lib/ui/sort";
  * 键盘：↑ / ↓ 换票，c 勾选 / 取消对比，v 在决策卡与对比之间切换（焦点在输入框里、或抽屉开着时不拦）。
  */
 
-const TONE_TEXT: Record<CockpitItem["tone"], string> = {
-  buy: "text-up", sell: "text-down", hold: "text-info", wait: "text-warn", no: "text-ink-3",
-};
-const TONE_BG: Record<CockpitItem["tone"], string> = {
-  buy: "bg-up", sell: "bg-down", hold: "bg-info", wait: "bg-warn", no: "bg-line-2",
-};
-const HINT_TONE: Record<string, string> = { 正面: "text-up border-up/40", 负面: "text-down border-down/40", 中性: "text-ink-2 border-line-2" };
-const GROUPS: ItemGroup[] = ["候选", "持仓", "观察"];
+/** 持仓排最前：手里的票出问题是真金白银，候选没买错过了只是少赚 */
+const GROUPS: ItemGroup[] = ["持仓", "候选", "观察"];
 
-const px = (x: number | null | undefined) => (typeof x === "number" && Number.isFinite(x) ? x.toFixed(2) : "—");
-const pctTxt = (x: number | null) => (x === null ? "" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`);
+/** 打开就按风险 / 机会排好：持仓离止损最近的在前，候选 / 观察离触发价最近（或已到价）的在前。可在下拉里改回默认顺序 */
+const sameSort = (a?: { key: string; dir: SortDir }, b?: { key: string; dir: SortDir }) =>
+  (a?.key ?? null) === (b?.key ?? null) && (a?.dir ?? null) === (b?.dir ?? null);
+
+const DEFAULT_SORTS: Partial<Record<ItemGroup, { key: string; dir: SortDir }>> = {
+  持仓: { key: "toStop", dir: "desc" },
+  候选: { key: "toTrigger", dir: "desc" },
+  观察: { key: "toTrigger", dir: "desc" },
+};
 
 function Spark({ xs, up }: { xs: number[]; up: boolean | null }) {
   if (xs.length < 2) return <span className="w-20 h-6 inline-block" />;
@@ -45,110 +48,11 @@ function Spark({ xs, up }: { xs: number[]; up: boolean | null }) {
   );
 }
 
-/** 盈亏比环：满格 = 3 倍。低于 1.5 标黄 —— 结构位定价槽的门槛就是 1.5 */
-function RrRing({ rr }: { rr: number | null }) {
-  const r = 30, c = 2 * Math.PI * r, frac = rr === null ? 0 : Math.max(0, Math.min(1, rr / 3));
-  const tone = rr === null ? "stroke-line-2" : rr >= 2 ? "stroke-up" : rr >= 1.5 ? "stroke-info" : "stroke-warn";
-  return (
-    <div className="flex flex-col items-center shrink-0">
-      <svg width="76" height="76" viewBox="0 0 76 76">
-        <circle cx="38" cy="38" r={r} fill="none" strokeWidth="6" className="stroke-panel-2" />
-        <circle cx="38" cy="38" r={r} fill="none" strokeWidth="6" strokeLinecap="round" className={tone}
-          strokeDasharray={`${c * frac} ${c}`} transform="rotate(-90 38 38)" />
-        <text x="38" y="43" textAnchor="middle" className="fill-ink text-[15px] font-medium num">{rr === null ? "—" : rr.toFixed(2)}</text>
-      </svg>
-      <span className="text-[11px] text-ink-3">盈亏比</span>
-    </div>
-  );
-}
-
-function PriceCard({ label, value, sub, tone, note }: { label: string; value: string; sub?: string; tone?: string; note?: string }) {
-  return (
-    <div className="flex-1 min-w-[7rem] px-3 py-2 border-r border-line last:border-0">
-      <div className="text-[11px] text-ink-3 tracking-wide">{label}</div>
-      <div className={`num text-xl font-medium ${tone ?? "text-ink"}`}>{value}</div>
-      <div className="text-[11px] text-ink-3 num">{sub ?? " "}{note ? <span className="ml-1">{note}</span> : null}</div>
-    </div>
-  );
-}
-
-function nextStep(it: CockpitItem): string {
-  if (it.group === "候选") {
-    return it.triggerPx === null ? "引擎没给触发价，先别动。"
-      : `价格回落到 ${px(it.triggerPx)} 及以下再挂限价买入${it.stopPx !== null ? `，止损 ${px(it.stopPx)}` : "（该账户没配止损，自己定好再买）"}；成交后回来在「我的股票」里回填。`;
-  }
-  if (it.group === "持仓") {
-    if (it.tone === "sell") return `纪律要求${it.action}：按纪律执行，执行后回填成交。`;
-    return `纪律：${it.action}${it.stopPx !== null ? `，收盘跌破 ${px(it.stopPx)} 离场` : ""}。技术面倾向「${it.lean ?? "—"}」只作参考。`;
-  }
-  if (it.tone === "buy") return `到价 ${px(it.triggerPx)} 可买${it.stopPx !== null ? `，止损 ${px(it.stopPx)}` : ""}。`;
-  return "今天不买，理由见上。";
-}
-
-function Hero({ it }: { it: CockpitItem }) {
-  const up = it.pct === null ? null : it.pct >= 0;
-  const toTrig = rel(it.triggerPx, it.price);
-  const loss = rel(it.stopPx, it.triggerPx ?? it.price);
-  const gain = rel(it.targetPx, it.triggerPx ?? it.price);
-  const why = it.group === "观察" ? it.reasons.join("；") : it.thesis;
-  return (
-    <section className="bg-panel border border-line rounded-sm overflow-hidden">
-      <div className={`h-1 ${TONE_BG[it.tone]}`} />
-      <div className="p-4 flex gap-4 items-start">
-        <div className="flex-1 min-w-0">
-          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className={`text-3xl font-semibold tracking-wide ${TONE_TEXT[it.tone]}`}>{it.action}</span>
-            <span className="text-lg text-ink">{it.name ?? "—"}</span>
-            <span className="num text-ink-2">{it.code}</span>
-            <span className="text-[11px] border border-line-2 rounded-sm px-1 text-ink-2">{it.group}</span>
-            {it.account ? <span className="text-[11px] text-ink-3">账户 {it.account}</span> : null}
-            {it.lean ? <span className="text-[11px] text-ink-3">技术面倾向 <span className="text-ink-2">{it.lean}</span></span> : null}
-          </div>
-          <p className="mt-2 text-[13px] leading-6 text-ink-2">{why || "—"}</p>
-        </div>
-        <RrRing rr={it.rrRatio} />
-      </div>
-
-      <div className="flex flex-wrap border-t border-line bg-panel-2/60">
-        <PriceCard label="现价" value={px(it.price)} tone={up === null ? undefined : up ? "text-up" : "text-down"}
-          sub={it.pct === null ? undefined : `${it.pct >= 0 ? "+" : ""}${it.pct.toFixed(2)}%`} />
-        <PriceCard label={it.group === "持仓" ? "参考价" : "触发价"} value={px(it.triggerPx)} sub={toTrig === null ? undefined : `距现价 ${pctTxt(toTrig)}`} />
-        <PriceCard label="止损" value={px(it.stopPx)} tone="text-down" sub={loss === null ? undefined : `计划亏损 ${pctTxt(loss)}`} />
-        <PriceCard label="目标" value={px(it.targetPx)} tone="text-up" sub={gain === null ? undefined : `空间 ${pctTxt(gain)}`}
-          note={it.targetRef && it.targetPx !== null ? "参考" : undefined} />
-      </div>
-
-      <div className="px-4 py-3 border-t border-line flex flex-col gap-2">
-        {it.hints.length > 0 ? (
-          <div className="flex flex-wrap gap-1.5">
-            <span className="text-[11px] text-ink-3 mr-1 self-center">技术面（参考）</span>
-            {it.hints.map((h, i) => <span key={i} className={`text-[12px] border rounded-sm px-1.5 py-0.5 ${HINT_TONE[h.tone]}`}>{h.text}</span>)}
-          </div>
-        ) : null}
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-ink-3">
-          <span>日 / 周 MACD <span className="text-ink-2">{it.daily ?? "—"} / {it.weekly ?? "—"}</span></span>
-          <span>阻力 / 支撑 <span className="num text-ink-2">{px(it.resistance)} / {px(it.support)}</span></span>
-          {it.size !== null ? <span>建议仓位 <span className="num text-ink-2">{(it.size * 100).toFixed(1)}%</span></span> : null}
-          {it.score !== null ? <span>评分 <span className="num text-ink-2">{it.score.toFixed(2)}</span></span> : null}
-          {it.mainline ? <span>主线 <span className="text-ink-2">{it.mainline}</span></span> : null}
-          {it.filters.length > 0 ? <span title={it.filters.join(" / ")}>过筛 <span className="text-ink-2">{it.filters.length} 道</span></span> : null}
-          {it.lowConf.length > 0 ? <span title={it.lowConf.join(" ")}>低置信 <span className="text-warn">{it.lowConf.join(" ")}</span></span> : null}
-        </div>
-      </div>
-
-      <div className="px-4 py-2.5 border-t border-line border-l-2 border-l-info bg-info/5 flex items-center gap-3">
-        <span className="text-info text-[11px] font-medium tracking-widest shrink-0">下一步</span>
-        <span className="text-[13px] text-ink">{nextStep(it)}</span>
-        <Link href="/positions" scroll={false} className="ml-auto shrink-0 text-[12px] border border-line-2 rounded-sm px-2 py-0.5 text-ink-2 hover:text-ink">回填成交</Link>
-      </div>
-    </section>
-  );
-}
-
 function WatchRow({ it, active, onPick, cmp, onCmp, cmpFull }: {
   it: CockpitItem; active: boolean; onPick: () => void; cmp: boolean; onCmp: () => void; cmpFull: boolean;
 }) {
   const up = it.pct === null ? null : it.pct >= 0;
+  const chip = distanceChip(it);
   return (
     <div className={`flex items-center border-b border-line/60 last:border-b-0 ${active ? "bg-panel-2 border-l-2 border-l-info" : "hover:bg-panel-2/60 border-l-2 border-l-transparent"}`}>
     <label className="pl-2 pr-1 self-stretch flex items-center cursor-pointer" title={cmp ? "移出对比" : cmpFull ? "最多对比 4 只" : "加入对比"}>
@@ -160,7 +64,10 @@ function WatchRow({ it, active, onPick, cmp, onCmp, cmpFull }: {
           <span className="text-ink truncate">{it.name ?? it.code}</span>
           <span className={`text-[10px] ${TONE_TEXT[it.tone]}`}>{it.action}</span>
         </span>
-        <span className="num text-[11px] text-ink-3">{it.code}</span>
+        <span className="flex items-center gap-2 text-[11px]">
+          <span className="num text-ink-3">{it.code}</span>
+          {chip ? <span className={`num ${chip.tone}`} title={chip.title}>{chip.text}</span> : null}
+        </span>
       </span>
       <Spark xs={it.spark} up={up} />
       <span className="w-16 text-right shrink-0">
@@ -286,11 +193,11 @@ const GROUP_STYLE: Record<ItemGroup, { title: string; bar: string; empty: string
 };
 
 export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; emptyNote: string }) {
-  const [sel, setSel] = useState<string | null>(items[0]?.key ?? null);
+  const [sel, setSel] = useState<string | null>(null);
   const [view, setView] = useState<"card" | "compare">("card");
   const [cmp, setCmp] = useState<string[]>([]);
-  const [sorts, setSorts] = useState<Partial<Record<ItemGroup, { key: string; dir: SortDir }>>>({});
-  const cur = useMemo(() => items.find(i => i.key === sel) ?? items[0] ?? null, [items, sel]);
+  const [sorts, setSorts] = useState<Partial<Record<ItemGroup, { key: string; dir: SortDir }>>>(DEFAULT_SORTS);
+
   const cmpList = useMemo(() => cmp.map(k => items.find(i => i.key === k)).filter((x): x is CockpitItem => x !== undefined), [cmp, items]);
   const toggleCmp = (k: string) => setCmp(c => (c.includes(k) ? c.filter(x => x !== k) : c.length >= 4 ? c : [...c, k]));
 
@@ -320,6 +227,8 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
     return m;
   }, [items, sorts]);
   const ordered = useMemo(() => GROUPS.flatMap(g => sorted[g]), [sorted]);
+  // 没点过就选屏幕上第一只（持仓里离止损最近的那只），而不是引擎输出的第一只
+  const cur = useMemo(() => items.find(i => i.key === sel) ?? ordered[0] ?? null, [items, sel, ordered]);
 
   const pickSort = (g: ItemGroup, key: string) => setSorts(prev => {
     if (key === NO_SORT) {
@@ -332,6 +241,11 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
     const p = prev[g];
     return p ? { ...prev, [g]: { key: p.key, dir: p.dir === "asc" ? "desc" : "asc" } } : prev;
   });
+
+  // 首屏把"屏幕上第一只"钉成选中：不钉的话新价一来重排，选中会自己跳到另一只
+  useEffect(() => {
+    if (sel === null && ordered[0]) setSel(ordered[0].key);
+  }, [sel, ordered]);
 
   // 选中哪只，K 线就换成哪只并带上计划价位
   useEffect(() => {
@@ -366,17 +280,18 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
         <div className="flex items-baseline gap-2 px-1">
           <span className="text-warn">★</span>
           <span className="text-ink font-medium">自选</span>
-          <span className="text-[11px] text-ink-3">{items.length} 只 · ↑↓ 切换 · c 勾对比</span>
+          <span className="text-[11px] text-ink-3" title="默认按离止损 / 离触发价排，新价进来自动重排">{items.length} 只 · ↑↓ 切换 · c 勾对比</span>
           <Link href="/positions" scroll={false} className="ml-auto text-[11px] text-info shrink-0">管理 →</Link>
         </div>
         {/*
          * 有组在排序时才出现的说明。下拉控件只有 6.5rem 宽，说不清"这个排序会不会自己更新"，
          * 而这件事不说清楚，用户只能靠盯着看才知道 —— 所以单独占一行。
          */}
-        {GROUPS.some(g => sorts[g] && items.filter(i => i.group === g).length > 1) ? (
+        {GROUPS.some(g => !sameSort(sorts[g], DEFAULT_SORTS[g]) && items.filter(i => i.group === g).length > 1) ? (
           <p className="px-1 -mt-1 text-[10px] leading-4 text-ink-3">
-            {GROUPS.filter(g => sorts[g] && items.filter(i => i.group === g).length > 1).map(g => {
-              const p = sorts[g]!;
+            {GROUPS.filter(g => !sameSort(sorts[g], DEFAULT_SORTS[g]) && items.filter(i => i.group === g).length > 1).map(g => {
+              if (!sorts[g]) return `${GROUP_STYLE[g].title}：引擎原顺序`;
+              const p = sorts[g];
               const o = findSortOption(g, p.key);
               return `${GROUP_STYLE[g].title}：${o?.label ?? p.key} ${p.dir === "desc" ? "降" : "升"}序`;
             }).join(" · ")}
@@ -421,7 +336,7 @@ export function DecisionBoard({ items, emptyNote }: { items: CockpitItem[]; empt
           <span className={`${cmpList.length > 0 ? "" : "ml-auto"} mb-1.5 text-[11px] text-ink-3`}>v 切换</span>
         </div>
         {view === "compare" ? <Compare list={cmpList} onOpen={k => { setSel(k); setView("card"); }} onDrop={k => toggleCmp(k)} />
-          : cur ? <Hero it={cur} /> : (
+          : cur ? <Hero it={cur} cmp={cmp.includes(cur.key)} cmpFull={cmp.length >= 4} onCmp={() => toggleCmp(cur.key)} /> : (
             <section className="bg-panel border border-line rounded-sm p-6 text-ink-3">{emptyNote}</section>
           )}
         <section id="chart" className="bg-panel border border-line rounded-sm p-3 min-w-0">
