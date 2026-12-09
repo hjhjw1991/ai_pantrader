@@ -190,6 +190,47 @@ function wall(col: string): string {
  * 而那些旧日子本来也没有完整的盘中序列，不计入正好。
  */
 export function daySeries(db: Db, day: string): MoodPoint[] {
+  return cachedDaySeries(db, day, from => querySeries(db, day, from));
+}
+
+/**
+ * daySeries 的跨请求增量缓存。
+ *
+ * 作战台每次渲染（关抽屉、SSE 推数据、1 分钟兜底刷新）都要这条序列；收盘时一天 5500 只 × 49 根，
+ * 全量聚合实测 ~140ms，且这 140ms 是同步的 —— better-sqlite3 占着 Node 主线程，
+ * 期间点开任何抽屉都得排队。而已经过去的时点不会再变：快照按 ts 整批写入，写完就不动。
+ *
+ * 所以只重查「缓存里最后一根（含）之后」：最后一根可能还在写，连同它一起重算替换；
+ * 之前的原样复用。'T' 分隔的旧串字典序大于 ' '，会每次都落进增量范围被重算 —— 只是多算，不会漏。
+ * 兜底：超过 FULL_EVERY_MS 整条重算一次，防回补 / 修数改了旧时点而缓存不知道。
+ * 键用 db 对象（WeakMap）：测试里每个用例一个新库，互不串。
+ */
+const FULL_EVERY_MS = 10 * 60_000;
+const seriesCache = new WeakMap<Db, Map<string, { points: MoodPoint[]; fullAt: number }>>();
+
+export function cachedDaySeries(
+  db: Db, day: string, query: (fromTs: string | null) => MoodPoint[], nowMs = Date.now()
+): MoodPoint[] {
+  let byDay = seriesCache.get(db);
+  if (!byDay) { byDay = new Map(); seriesCache.set(db, byDay); }
+  const hit = byDay.get(day);
+  if (hit === undefined || hit.points.length === 0 || nowMs - hit.fullAt > FULL_EVERY_MS) {
+    const points = query(null);
+    byDay.set(day, { points, fullAt: nowMs });
+    // 只留最近几天：盘中只问今天和昨天（reversal 要昨天）
+    if (byDay.size > 4) byDay.delete(byDay.keys().next().value as string);
+    return points.slice();
+  }
+  const from = hit.points[hit.points.length - 1].ts;
+  const fresh = query(from);
+  const merged = new Map(hit.points.filter(p => p.ts < from).map(p => [p.ts, p] as const));
+  for (const p of fresh) merged.set(p.ts, p);
+  const points = [...merged.values()].sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
+  hit.points = points;
+  return points.slice();
+}
+
+function querySeries(db: Db, day: string, fromTs: string | null): MoodPoint[] {
   const rows = db.prepare(
     `SELECT ${wall("ts")} AS ts,
             COUNT(*)                                                        AS n,
@@ -210,7 +251,7 @@ export function daySeries(db: Db, day: string): MoodPoint[] {
       WHERE q.ts >= ? AND q.ts < ? AND q.pct IS NOT NULL
       GROUP BY ts HAVING n >= ?
       ORDER BY ts`
-  ).all(day, nextDay(day), MIN_SAMPLE) as Array<Record<string, number | string>>;
+  ).all(fromTs !== null && fromTs > day ? fromTs : day, nextDay(day), MIN_SAMPLE) as Array<Record<string, number | string>>;
 
   return rows.map(r => {
     const n = Number(r.n);

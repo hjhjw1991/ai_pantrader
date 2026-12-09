@@ -161,6 +161,19 @@ function marginRow(r: Record<string, unknown>) {
   };
 }
 
+/** kline_daily 行（升序）→ DailyBar。dailyBars 逐只查与 warmDailyBars 批量查共用这一份映射 */
+function toDailyBars(rs: Array<Record<string, unknown>>): DailyBar[] {
+  return repairAdjFactorSeries(rs.map(r => ({
+    code: String(r["code"]), date: String(r["date"]),
+    o: num(r["o"], 0), h: num(r["h"], 0), l: num(r["l"], 0), c: num(r["c"], 0),
+    vol: num(r["vol"], 0),
+    // amount 全表 NULL（新浪日线不给成交额），见 NOT_NULL 的注释
+    amount: num(r["amount"], 0),
+    // NULL 复权因子按 1（spec R1：2022-05~2023-12 无复权参照），读的人靠 adjFactor===1 判断
+    adjFactor: num(r["adj_factor"], 1),
+  })));
+}
+
 /** 派生表列名 ↔ SentimentRow 字段。建表脚本与读取共用这一份，免得两边各拼一遍 */
 export const SENTIMENT_COLUMNS: Array<[string, keyof SentimentRow]> = [
   ["date", "date"], ["up", "up"], ["down", "down"], ["flat", "flat"], ["unknown", "unknown"],
@@ -259,16 +272,46 @@ export function createSqliteView(db: Db, asOf: string): PointInTimeView {
           ORDER BY date DESC LIMIT ?`,
         code, asOfDate, n
       );
-      return repairAdjFactorSeries(rs.reverse().map(r => ({
-        code: String(r["code"]), date: String(r["date"]),
-        o: num(r["o"], 0), h: num(r["h"], 0), l: num(r["l"], 0), c: num(r["c"], 0),
-        vol: num(r["vol"], 0),
-        // amount 全表 NULL（新浪日线不给成交额），见 NOT_NULL 的注释
-        amount: num(r["amount"], 0),
-        // NULL 复权因子按 1（spec R1：2022-05~2023-12 无复权参照），读的人靠 adjFactor===1 判断
-        adjFactor: num(r["adj_factor"], 1),
-      })));
+      return toDailyBars(rs.reverse());
       });
+    },
+
+    /**
+     * 一条 SQL 取齐一批票最近 n 根，填进 dailyBars 的缓存。
+     *
+     * 逐只查 5500 次实测 ~170ms（每次渲染作战台都要来一遍 marketBreadth），批量 ~40ms。
+     * 窗口 = 库里 asOf 及以前最近 n 个有 K 线的日期；某只票在窗口里凑够 n 根，
+     * 那就是它最近的 n 根（窗口外的只会更旧），与逐只查逐字相同。
+     * 凑不够的（停牌、缺数据、NULL 行）不填，留给 dailyBars 自己逐只查 —— 宁慢不错。
+     */
+    warmDailyBars(codes: readonly string[], n: number): void {
+      if (n <= 0 || codes.length === 0) return;
+      const want = new Set(codes.filter(c => !memo.has(`daily|${c}|${n}`)));
+      if (want.size === 0) return;
+      const ds = rows(
+        `SELECT DISTINCT date FROM kline_daily WHERE date <= ? ORDER BY date DESC LIMIT ?`, asOfDate, n
+      );
+      if (ds.length < n) return;
+      const lo = String(ds[ds.length - 1]["date"]);
+      const rs = rows(
+        `SELECT code, date, o, h, l, c, vol, amount, adj_factor
+           FROM kline_daily
+          WHERE date >= ? AND date <= ? AND ${NOT_NULL("o", "h", "l", "c", "vol")}
+          ORDER BY code, date`,
+        lo, asOfDate
+      );
+      const by = new Map<string, Array<Record<string, unknown>>>();
+      for (const r of rs) {
+        const code = String(r["code"]);
+        if (!want.has(code)) continue;
+        let a = by.get(code);
+        if (!a) { a = []; by.set(code, a); }
+        a.push(r);
+      }
+      for (const [code, a] of by) {
+        if (a.length < n) continue;
+        cached(`daily|${code}|${n}`, () => toDailyBars(a.slice(a.length - n)));
+      }
     },
 
     /**

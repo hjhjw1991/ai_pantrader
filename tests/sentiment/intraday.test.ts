@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeTempDb, insQuote, insSecurity, type TempDb } from "../pit/helpers";
-import { intradayMood, moodTemp, tradeClockMs, type MoodPoint } from "@/lib/sentiment/intraday";
+import { cachedDaySeries, daySeries, intradayMood, moodTemp, tradeClockMs, type MoodPoint } from "@/lib/sentiment/intraday";
 
 /**
  * 盘中情绪。
@@ -349,5 +349,52 @@ describe("盘中情绪 — 午休", () => {
     // 13:05 → 交易时钟 11:35，往回 30 分钟 = 11:05，之前没有点 → 窗口为空
     expect(m.ago30).toBeNull();
     t.close();
+  });
+});
+
+describe("盘中情绪 — 跨请求增量缓存", () => {
+  it("缓存后新进来的时点照样看得到，且与全量重算一致", () => {
+    const t = setup();
+    seedPoint(t.db, `${DAY} 10:00:00.000`, 0.6);
+    seedPoint(t.db, `${DAY} 10:05:00.000`, 0.5);
+    expect(daySeries(t.db, DAY).map(p => p.ts)).toEqual([`${DAY} 10:00:00.000`, `${DAY} 10:05:00.000`]);
+
+    // 最后一根被改写（还在写的那一批）+ 新来一根
+    seedPoint(t.db, `${DAY} 10:05:00.000`, 0.2);
+    seedPoint(t.db, `${DAY} 10:10:00.000`, 0.9);
+    const inc = daySeries(t.db, DAY);
+    expect(inc.map(p => p.ts)).toEqual([`${DAY} 10:00:00.000`, `${DAY} 10:05:00.000`, `${DAY} 10:10:00.000`]);
+    expect(inc[1].up).toBe(200);
+    expect(inc[2].up).toBe(900);
+
+    // 换一个新库跑全量作对照
+    const t2 = setup();
+    seedPoint(t2.db, `${DAY} 10:00:00.000`, 0.6);
+    seedPoint(t2.db, `${DAY} 10:05:00.000`, 0.2);
+    seedPoint(t2.db, `${DAY} 10:10:00.000`, 0.9);
+    expect(inc).toEqual(daySeries(t2.db, DAY));
+  });
+
+  it("增量只从缓存最后一根查起；过了兜底时间整条重算", () => {
+    const t = setup();
+    const calls: Array<string | null> = [];
+    const pt = (ts: string, up: number): MoodPoint => ({ ts, n: 1000, up, down: 0, flat: 0, limitUp: 0, limitDown: 0, avgPct: 0, breadth: 0 });
+    let data = [pt("D 10:00", 1), pt("D 10:05", 2)];
+    const q = (from: string | null) => { calls.push(from); return from === null ? data : data.filter(p => p.ts >= from); };
+    cachedDaySeries(t.db, "X", q, 0);
+    data = [pt("D 10:00", 99), pt("D 10:05", 3), pt("D 10:10", 4)];
+    const r = cachedDaySeries(t.db, "X", q, 60_000);
+    expect(calls).toEqual([null, "D 10:05"]);
+    expect(r.map(p => p.up)).toEqual([1, 3, 4]);       // 旧时点复用缓存，不会被重查
+    const full = cachedDaySeries(t.db, "X", q, 11 * 60_000);
+    expect(calls[2]).toBeNull();
+    expect(full.map(p => p.up)).toEqual([99, 3, 4]);
+  });
+
+  it("返回值是副本：调用方改数组不会改坏缓存", () => {
+    const t = setup();
+    seedPoint(t.db, `${DAY} 10:00:00.000`, 0.6);
+    daySeries(t.db, DAY).pop();
+    expect(daySeries(t.db, DAY)).toHaveLength(1);
   });
 });

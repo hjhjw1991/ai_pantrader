@@ -40,8 +40,11 @@ export function marketBreadth(
   };
   const pcts: number[] = [];
   const pull = 8 + (date === view.asOf ? 0 : view.tradingDays(date, view.asOf).length);
+  const universe = view.universe();
+  // 全市场逐只问日线：先让视图一次批量取好（只是提速，答案不变，见接口说明）
+  view.warmDailyBars?.(universe.map(s => s.code), pull);
 
-  for (const sec of view.universe()) {
+  for (const sec of universe) {
     b.total++;
     const bars = barsUpTo(view, sec.code, date, 2, pull);
     const cur = bars.length > 0 ? bars[bars.length - 1] : null;

@@ -126,6 +126,12 @@ export interface PointInTimeView {
    */
   dailyBars(code: string, n: number): DailyBar[];
   /**
+   * 可选的性能提示：接下来要对这些票逐只问 dailyBars(code, n)，实现可以一次批量取好。
+   * **不改变任何答案** —— 之后的 dailyBars 返回必须与不调它时逐字相同；不实现就是空操作。
+   * 为全市场扫描准备（marketBreadth 每次渲染要问 5500 只）。
+   */
+  warmDailyBars?(codes: readonly string[], n: number): void;
+  /**
    * 同 dailyBars，但 OHLC 已乘上当日复权因子（**后复权**）。成交量不乘。
    *
    * 为什么是独立方法而不是让调用方自己乘 adjFactor：让每个消费方各自决定，
