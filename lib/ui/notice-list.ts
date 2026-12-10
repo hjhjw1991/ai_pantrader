@@ -51,3 +51,35 @@ export function liveCap(revealed: number): number {
 export function olderCursor(list: NoticeLike[]): number {
   return list.length === 0 ? 0 : list[list.length - 1].id;
 }
+
+/* ── 已读 ──────────────────────────────────────────────────────────────
+ * 红点只认持久化的 readAt：曾经用本会话的 seen 游标去减，结果是点开铃铛后
+ * 角标没了、条目上的小红点还在、"全部已读"按钮也因为 unseen=0 藏了起来，
+ * 刷新一次角标又回来 —— 人既看不懂也没法手动处理。
+ */
+
+export type ReadLike = NoticeLike & { readAt: string | null };
+
+/** 手上未读（readAt 为空）的条数 —— 角标与"全部已读"按钮都看它 */
+export function unreadCount(list: readonly ReadLike[]): number {
+  let n = 0;
+  for (const x of list) if (x.readAt === null) n++;
+  return n;
+}
+
+/** 手上最大的未读 id；没有未读时 0（= 不必发请求） */
+export function maxUnreadId(list: readonly ReadLike[]): number {
+  let m = 0;
+  for (const x of list) if (x.readAt === null && x.id > m) m = x.id;
+  return m;
+}
+
+/** 本地把 id ≤ upToId 的未读标成已读（与服务端 markRead 同口径：已读的不改时间） */
+export function markReadLocal<T extends ReadLike>(list: T[], upToId: number, now: string): T[] {
+  let changed = false;
+  const out = list.map(x => {
+    if (x.id <= upToId && x.readAt === null) { changed = true; return { ...x, readAt: now }; }
+    return x;
+  });
+  return changed ? out : list;
+}

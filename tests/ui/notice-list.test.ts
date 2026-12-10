@@ -55,3 +55,29 @@ describe("超过上限后加载更多", () => {
     expect(olderCursor([])).toBe(0);
   });
 });
+
+import { markReadLocal, maxUnreadId, unreadCount } from "@/lib/ui/notice-list";
+
+describe("已读", () => {
+  const L = [
+    { id: 5, readAt: null },
+    { id: 4, readAt: "2026-12-10 09:00:00" },
+    { id: 3, readAt: null },
+  ];
+  it("未读数只认 readAt", () => {
+    expect(unreadCount(L)).toBe(2);
+    expect(unreadCount([])).toBe(0);
+  });
+  it("最大未读 id；全读时 0", () => {
+    expect(maxUnreadId(L)).toBe(5);
+    expect(maxUnreadId([{ id: 9, readAt: "x" }])).toBe(0);
+  });
+  it("标到 upToId 为止，已读的不改时间，之后的新通知不动", () => {
+    const r = markReadLocal(L, 4, "NOW");
+    expect(r.map(x => x.readAt)).toEqual([null, "2026-12-10 09:00:00", "NOW"]);
+    expect(unreadCount(markReadLocal(L, 5, "NOW"))).toBe(0);
+  });
+  it("没有变化时返回同一个引用（不触发重渲染）", () => {
+    expect(markReadLocal(L, 2, "NOW")).toBe(L);
+  });
+});

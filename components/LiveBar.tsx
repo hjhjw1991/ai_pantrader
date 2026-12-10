@@ -7,7 +7,7 @@ import { toShanghaiWall } from "@/lib/ui/time";
 import { shanghaiDay, shanghaiTs } from "@/lib/data/clock";
 import { intradayIntervalMin } from "@/lib/data/schedule";
 import { useCollectScan, CollectProgress } from "@/components/CollectScan";
-import { dedupeMerge, liveCap, olderCursor } from "@/lib/ui/notice-list";
+import { dedupeMerge, liveCap, markReadLocal, maxUnreadId, olderCursor, unreadCount } from "@/lib/ui/notice-list";
 import { createRefreshCoalescer, type RefreshCoalescer } from "@/lib/ui/refresh-coalescer";
 
 /**
@@ -73,6 +73,8 @@ export function LiveBar() {
     () => typeof Notification !== "undefined" && Notification.permission === "granted"
   );
   const lastIdRef = useRef(0);
+  /** SSE 回调里要能打开铃铛（桌面通知点击），而 openBell 定义在后面且会变 */
+  const openBellRef = useRef<() => void>(() => {});
   /**
    * 铃铛里已展开的条数，给 SSE 回调截断用（回调闭包里读不到最新的 revealed state）。
    * 推新通知时不能把人已经翻出来看的旧通知截掉，见 liveCap。
@@ -127,12 +129,14 @@ export function LiveBar() {
       // info 也弹的话，用户两天后就会关掉通知权限，等于把 critical 一起弄哑
       if (notifyOn && n.severity !== "info" && typeof Notification !== "undefined"
           && Notification.permission === "granted") {
-        new Notification(n.title, {
+        const dn = new Notification(n.title, {
           body: n.body ?? undefined,
           // 同一件事重复推送时替换旧通知，不堆一屏
           tag: `pantrader-${n.kind}-${n.id}`,
           requireInteraction: n.severity === "critical",
         } as NotificationOptions);
+        // 点桌面通知 = 回到页面并打开铃铛看这条；关铃铛时按已读写库
+        dn.onclick = () => { window.focus(); dn.close(); openBellRef.current(); };
       }
     });
 
@@ -169,7 +173,6 @@ export function LiveBar() {
   const scan = useCollectScan();
 
   const [open, setOpen] = useState(false);
-  const [seen, setSeen] = useState(0);
   const [revealed, setRevealed] = useState(PAGE_SIZE);
   useEffect(() => { revealedRef.current = revealed; }, [revealed]);
   /** 服务端通知总数。用于算"还有几条"，以及判断该不该显示加载更多 */
@@ -182,13 +185,10 @@ export function LiveBar() {
    */
   const historyLoadedRef = useRef(false);
   /**
-   * 未读数 = 持久化未读（readAt 仍为空）且本会话还没"看到"的。
-   *
-   * 用 readAt 而不是只靠本会话的 seen：标记已读会写库，刷新后 loadOlder 拉回来的
-   * 历史带上了 read_at，于是不会又算成未读把红点支起来；而连接期间新来的 notify
-   * 是 readAt=null 的，自然计入未读。
+   * 未读数只认持久化的 readAt（见 notice-list 里"已读"一节为什么不再用会话 seen 游标）。
+   * 点开铃铛时红点保留，好让人一眼看出哪几条是新的；关上铃铛才写库标已读。
    */
-  const unseen = notices.filter(n => n.readAt === null && n.id > seen).length;
+  const unread = unreadCount(notices);
   const btn = "border border-line-2 rounded-sm px-2 py-0.5 text-[11px] hover:bg-panel-2 disabled:opacity-50";
 
   /** 拉一页更旧的通知。before=0 表示第一页（最新的 PAGE_SIZE 条） */
@@ -217,39 +217,53 @@ export function LiveBar() {
     }
   }, []);
 
-  const toggleBell = useCallback(() => {
-    const next = !open;
-    setOpen(next);
-    if (!next) return;
-    setSeen(s => Math.max(s, notices[0]?.id ?? 0));
-    if (historyLoadedRef.current) return;
-    historyLoadedRef.current = true;
-    // 历史是用户主动点开看的，拉完就算读过 —— 红点只该为"推来的新东西"计数
-    void loadOlder(0).then(items => {
-      setSeen(s => Math.max(s, items[0]?.id ?? 0));
-    });
-  }, [open, notices, loadOlder]);
-
-  /** 把当前已加载的通知全部标记为已读（写库持久化，刷新后不会又变未读） */
-  const markAllRead = useCallback(async () => {
-    const maxId = notices.reduce((m, n) => Math.max(m, n.id), 0);
-    if (maxId === 0) return;
+  /** 写库标已读到 upToId，并同步本地（立刻消红点，不等刷新） */
+  const markReadUpTo = useCallback(async (upToId: number) => {
+    if (upToId <= 0) return;
     try {
       const res = await fetch("/api/notifications/read", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ upToId: maxId }),
+        body: JSON.stringify({ upToId }),
         cache: "no-store",
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const now = shanghaiTs();
-      // 本地也标上，立刻消除红点，不必等下次刷新
-      setNotices(prev => prev.map(n => (n.id <= maxId ? { ...n, readAt: now } : n)));
-      setSeen(maxId);
+      setNotices(prev => markReadLocal(prev, upToId, now));
     } catch {
       setLoadErr("标记已读失败，重试一下");
     }
-  }, [notices]);
+  }, []);
+
+  const openBell = useCallback(() => {
+    setOpen(true);
+    if (historyLoadedRef.current) return;
+    historyLoadedRef.current = true;
+    void loadOlder(0);
+  }, [loadOlder]);
+  useEffect(() => { openBellRef.current = openBell; }, [openBell]);
+
+  /** 关铃铛 = 看过了：把手上的未读写成已读。之后新推来的 id 更大，不受影响 */
+  const closeBell = useCallback(() => {
+    setOpen(false);
+    void markReadUpTo(maxUnreadId(notices));
+  }, [notices, markReadUpTo]);
+
+  const toggleBell = useCallback(() => (open ? closeBell() : openBell()), [open, openBell, closeBell]);
+
+  /** 点铃铛面板外面也算关上（同样标已读）—— 不然一直开着、一直不算看过 */
+  const bellRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) closeBell();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open, closeBell]);
+
+  /** 手动"全部已读"：不必等关铃铛 */
+  const markAllRead = useCallback(() => markReadUpTo(maxUnreadId(notices)), [notices, markReadUpTo]);
 
   /**
    * 还有几条没显示。展示的永远是最新的 revealed 条，所以"没显示"就等于"比它们旧"的
@@ -301,21 +315,21 @@ export function LiveBar() {
       </button>
       {scan.busy ? <span className="w-40"><CollectProgress s={scan} /></span> : null}
       {collectMsg ? <span className="text-ink-2">{collectMsg}</span> : null}
-      <div className="relative">
+      <div className="relative" ref={bellRef}>
         <button type="button" aria-label="通知" onClick={toggleBell}
           className="relative w-7 h-7 flex items-center justify-center rounded-sm hover:bg-panel-2 text-ink-2">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
             <path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
           </svg>
-          {unseen > 0 ? <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[10px] leading-4 text-center">{unseen}</span> : null}
+          {unread > 0 ? <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[10px] leading-4 text-center">{unread}</span> : null}
         </button>
         {open ? (
           <div className="absolute right-0 top-8 z-50 w-[30rem] flex flex-col bg-panel border border-line-2 rounded-sm shadow-2xl">
             <div className="flex items-center px-3 py-2 border-b border-line text-ink">
               通知
-              {unseen > 0 ? <span className="ml-2 text-ink-3">{unseen} 条新</span> : null}
+              {unread > 0 ? <span className="ml-2 text-ink-3">{unread} 条未读</span> : null}
               {loadErr ? <span className="ml-2 text-danger">{loadErr}</span> : null}
-              {unseen > 0 ? (
+              {unread > 0 ? (
                 <button className={`${btn} ml-2`} onClick={markAllRead} type="button">全部已读</button>
               ) : null}
               {!notifyOn ? (
