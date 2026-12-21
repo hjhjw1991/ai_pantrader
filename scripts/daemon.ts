@@ -23,9 +23,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { getConfig } from "@/lib/config";
+import { shanghaiTs } from "@/lib/data/clock";
 import { repairTrailingAdjFactors } from "@/lib/data/collectors/daily";
 import { openDb } from "@/lib/db";
 import { runMigrations } from "@/lib/db/migrate";
+import { shouldWrite, writeResearchReport, type ReportSlot } from "@/lib/research/daily-report";
 import { startAutostart, stopAutostart } from "@/lib/data/autostart";
 import {
   detachedSpawnSpec, handoverTo, readLockPid, startFreshnessGuard, watchSuccessor, WATCH_MS,
@@ -68,6 +70,34 @@ function healAdjFactors(): void {
   }
 }
 healAdjFactors();
+
+/**
+ * 每日研究报告（lib/research/daily-report.ts）：收盘后与夜间任务后各写一份到
+ * <dataDir>/reports/research-日期.txt，开着主系统就有，不必另开终端跑报表。
+ * 盘中不写（重放会同步卡十几秒，挤掉快照采集）。每 5 分钟看一眼该不该写。
+ */
+const reportWritten = { day: "", slots: new Set<ReportSlot>() };
+function maybeWriteReport(): void {
+  const ts = shanghaiTs();
+  const day = ts.slice(0, 10);
+  if (reportWritten.day !== day) { reportWritten.day = day; reportWritten.slots = new Set(); }
+  const slot = shouldWrite(ts.slice(11, 16), reportWritten.slots);
+  if (slot === null) return;
+  reportWritten.slots.add(slot);   // 先记上：出错也不在这一档反复重试
+  try {
+    const db = openDb(getConfig().dbPath);
+    try {
+      const file = writeResearchReport(db, getConfig().dataDir, slot);
+      console.log(`[候潮 daemon] 研究报告（${slot}）已写：${file}`);
+    } finally {
+      db.close();
+    }
+  } catch (e) {
+    console.warn(`[候潮 daemon] 研究报告写失败：${(e as Error).message}`);
+  }
+}
+// 启动后等 2 分钟再看：先让采集与唤醒补偿跑起来
+setTimeout(() => { maybeWriteReport(); setInterval(maybeWriteReport, 5 * 60 * 1000); }, 2 * 60 * 1000);
 
 // 组装根：把盘前计划的实现注进采集层。lib/data 自己不反向依赖上层（见 JobDeps.planPreopen）
 const r = startAutostart(process.env, {
