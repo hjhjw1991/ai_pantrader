@@ -12,7 +12,7 @@
 import { loadCliEnv } from "@/lib/config";
 loadCliEnv();
 import { openDb } from "@/lib/db";
-import { readOutcomes, outcomeReport, settleSignalOutcomes } from "@/lib/signals/outcome";
+import { OUTCOME_EVENTS, readOutcomes, outcomeReport, settleSignalOutcomes } from "@/lib/signals/outcome";
 import { formatHalves, formatStat } from "@/lib/stats/clustered";
 import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
 import { effectiveBuyPoint } from "@/lib/strategy/engine";
@@ -50,6 +50,7 @@ const groups = outcomeReport(readOutcomes(db, { since }));
 console.log(`\n── 提醒信号对账${since ? `（${since} 起）` : ""} ──`);
 if (groups.length === 0) {
   console.log("  还没有对账数据。首次使用加 --settle 回填历史留痕；之后夜间 job 每晚自动结算。");
+  diagnoseEmpty();
 }
 const NAME: Record<string, string> = { stock_reversal: "个股超跌反包", reversal: "大盘反转" };
 for (const g of groups) {
@@ -62,3 +63,38 @@ for (const g of groups) {
 }
 console.log("\n口径：信号后验涨幅，不是交易盈亏（不走 fill-rules：无成交、止损、成本）。按日聚类 = 同一天的信号先平均成一票。");
 db.close();
+
+/**
+ * 对账为空时说清是哪一种空（2026-12-21 生产首跑「新建 0」，无从判断）：
+ * 没跑迁移 / 没有留痕表 / 留痕里根本没有这两类提醒。
+ */
+function diagnoseEmpty(): void {
+  const has = (t: string) =>
+    !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(t);
+  if (!has("signal_outcome")) {
+    console.log("  ⚠ 没有 signal_outcome 表：先跑 pnpm run migrate（migration 040），再 --settle。");
+    return;
+  }
+  if (!has("decision_log")) {
+    console.log("  ⚠ 没有 decision_log 表（migration 034）：提醒从未留痕，无从对账。");
+    return;
+  }
+  const total = (db.prepare(`SELECT COUNT(*) n, MIN(day) a, MAX(day) b FROM decision_log`).get() as
+    { n: number; a: string | null; b: string | null });
+  console.log(`  诊断：decision_log 共 ${total.n} 条${total.n ? `（${total.a} ~ ${total.b}）` : ""}`);
+  const marks = OUTCOME_EVENTS.map(() => "?").join(",");
+  const byEvent = db.prepare(
+    `SELECT event, COUNT(*) n, MIN(day) a, MAX(day) b FROM decision_log WHERE event IN (${marks}) GROUP BY event`
+  ).all(...OUTCOME_EVENTS) as Array<{ event: string; n: number; a: string; b: string }>;
+  for (const e of OUTCOME_EVENTS) {
+    const r = byEvent.find(x => x.event === e);
+    console.log(`    ${e}：${r ? `${r.n} 条（${r.a} ~ ${r.b}）` : "0 条"}`);
+  }
+  const top = db.prepare(
+    `SELECT event, COUNT(*) n FROM decision_log GROUP BY event ORDER BY n DESC LIMIT 8`
+  ).all() as Array<{ event: string; n: number }>;
+  if (top.length) console.log(`    留痕里最多的事件：${top.map(x => `${x.event}×${x.n}`).join("  ")}`);
+  if (!byEvent.length) {
+    console.log("    → 两类提醒都没留过痕：提醒只由盘中守护进程（pnpm daemon）产生，盘中它没在跑就不会有。");
+  }
+}

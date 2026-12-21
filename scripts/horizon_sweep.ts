@@ -122,9 +122,12 @@ function stat(set: readonly SampleBars[], exit: ExitRule): Stat {
  * 时间止损档位。上限就是 MAX_H —— 超过期满日的档位没有意义，
  * 台账不会让仓位活到期满日之后。
  */
-const HOLDS: Array<number | null> = [
-  ...Array.from({ length: MAX_H }, (_, i) => i + 1), null,
-];
+/**
+ * 不再单列 null（拿到期满）：样本按 MAX_H 取行情，null 与 D{MAX_H} 逐笔相同，
+ * 2026-12-21 生产输出里 D5 因此印了两遍。
+ * 另：A 股 T+1，D1 与 D2 的实际占用都是 2 天、结果相同，属预期不是 bug。
+ */
+const HOLDS: number[] = Array.from({ length: MAX_H }, (_, i) => i + 1);
 const TPS: Array<number | null> = [null, 3, 4, 5, 6, 8, 10, 15];
 
 console.log("\n[horizon] 单轴：持仓期（不止盈）");
@@ -139,7 +142,11 @@ for (const h of HOLDS) {
 }
 
 console.log("\n[horizon] 持仓期 × 止盈（报样本外，按每信号期望与每日期望各排一次）");
-console.log("  持仓   止盈   每信号(内)  每信号(外)   每日(外)  占用   t(外,按日聚类)");
+/**
+ * 「每信号(外)」按笔平均；「日均(外)」先把同一天的几笔平均成一票再平均，t 跟的是它。
+ * 两者可以异号：信号多的日子（行情热）赚、普通日子亏时，按笔为正、日均为负。
+ */
+console.log("  持仓   止盈   每信号(内)  每信号(外)   每日(外)  占用  日均(外,聚类)  t");
 interface Row { h: number | null; tp: number | null; is: Stat; oos: Stat }
 const rows2: Row[] = [];
 for (const h of HOLDS) {
@@ -148,12 +155,18 @@ for (const h of HOLDS) {
     rows2.push({ h, tp, is: stat(isSet, exit), oos: stat(oosSet, exit) });
   }
 }
+function fmtClustered(obs: DayObs[]): string {
+  const c = clusteredStat(obs);
+  const m = c.mean === null ? "  —  " : `${c.mean >= 0 ? "+" : ""}${c.mean.toFixed(3)}%`;
+  const t = c.t === null ? "—" : c.t.toFixed(2);
+  return `${m.padStart(10)}  ${t.padStart(5)}`;
+}
 for (const r of rows2) {
   console.log(
     `  D${String(r.h ?? MAX_H).padStart(2)}  ${String(r.tp ?? "不设").padStart(4)}` +
     `  ${r.is.meanPct.toFixed(3).padStart(8)}%  ${r.oos.meanPct.toFixed(3).padStart(9)}%` +
     `  ${r.oos.pctPerDay.toFixed(3).padStart(7)}%  ${r.oos.avgHoldDays.toFixed(2).padStart(5)}` +
-    `  ${(r.oos.se > 0 ? clusteredStat(r.oos.obs).t ?? Number.NaN : Number.NaN).toFixed(2).padStart(5)}`
+    `  ${fmtClustered(r.oos.obs)}`
   );
 }
 
