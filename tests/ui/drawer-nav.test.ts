@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DRAWERS, closedFlagAfterNav, drawerAt, drawerClosed, drawerOf } from "@/lib/ui/drawers";
+import { DRAWERS, closedFlagAfterLinkClick, closedFlagAfterNav, drawerAt, drawerClosed, drawerOf } from "@/lib/ui/drawers";
 
 /**
  * 抽屉路由的判定。
@@ -100,5 +100,22 @@ describe("drawerTabIndex", () => {
     expect(drawerTabIndex("abc", 2)).toBe(0);
     expect(drawerTabIndex(["1", "0"], 2)).toBe(1);
     expect(drawerTabIndex("1.9", 2)).toBe(1);
+  });
+});
+
+describe("closedFlagAfterLinkClick", () => {
+  /**
+   * 回归：回填成交 → 关闭 → 作战台还在服务端重算（pathname 仍是 /positions）→ 点第二只的「回填成交」。
+   * 地址始终没离开 /positions，只靠 closedFlagAfterNav 旗永远不倒，抽屉要刷新才开得出来。
+   */
+  it("关闭后跳转未落地，点向抽屉的链接立刻复位", () => {
+    expect(closedFlagAfterLinkClick(true, "/positions")).toBe(false);
+    for (const d of DRAWERS) expect(closedFlagAfterLinkClick(true, `/${d.slug}`)).toBe(false);
+  });
+
+  it("点向作战台或非抽屉地址：旗原样保留", () => {
+    expect(closedFlagAfterLinkClick(true, "/")).toBe(true);
+    expect(closedFlagAfterLinkClick(true, "/positions/history")).toBe(true);
+    expect(closedFlagAfterLinkClick(false, "/")).toBe(false);
   });
 });

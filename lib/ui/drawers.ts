@@ -54,6 +54,19 @@ export function closedFlagAfterNav(closedFlag: boolean, drawer: DrawerSlug | nul
 }
 
 /**
+ * 点了一条站内链接时"点过关闭"这面旗怎么变：**链接指向某个抽屉就立刻复位**。
+ *
+ * 为什么光靠 closedFlagAfterNav 不够：关闭 = 置旗 + push("/")，而 push 包在 transition 里，
+ * 作战台在服务端重算的那几秒（刚回填过成交更慢）pathname 还停在 /positions。
+ * 这时点下一只票的「回填成交」（/positions?fill=…），新导航把 push("/") 顶掉，
+ * pathname 从头到尾没离开过 /positions —— drawer 没变，effect 不触发，旗一直立着，
+ * 抽屉就再也开不出来，只能刷新。所以"想进抽屉"要在点击那一刻认，而不是等地址变。
+ */
+export function closedFlagAfterLinkClick(closedFlag: boolean, targetPathname: string): boolean {
+  return drawerAt(targetPathname) ? false : closedFlag;
+}
+
+/**
  * 抽屉页签的下标：`?tab=` 的原值 → 0..n-1。非法值、越界一律落回边界，不抛。
  * 只渲染这一页（见 DrawerTabs）：没打开的页签不该跟着每次刷新在服务端重算。
  */

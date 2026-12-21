@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { useBusyNav } from "@/components/shell/BusyIndicator";
-import { closedFlagAfterNav, drawerAt, drawerClosed } from "@/lib/ui/drawers";
+import { closedFlagAfterLinkClick, closedFlagAfterNav, drawerAt, drawerClosed } from "@/lib/ui/drawers";
 
 /**
  * 「抽屉已经关掉了」这件事是**全局**的，不属于某一个 DrawerFrame 实例。
@@ -67,6 +67,21 @@ export function DrawerGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     setClosedFlag(f => closedFlagAfterNav(f, drawer));
   }, [drawer]);
+
+  // 点向抽屉的链接 = 想开抽屉，当场把旗撤掉（关闭后跳转还没落地时也成立，见 closedFlagAfterLinkClick）。
+  // 捕获阶段监听：先于 Link 自己的 onClick；侧边栏"再点已打开的那一项 = 关掉"随后调 close() 重新置旗，同一事件里批量，最终仍是关。
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || (a.target && a.target !== "_self")) return;
+      const url = new URL(a.href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+      setClosedFlag(f => closedFlagAfterLinkClick(f, url.pathname));
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, []);
 
   const close = useCallback(() => {
     setClosedFlag(true);
