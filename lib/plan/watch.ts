@@ -88,12 +88,12 @@ function reversalNotify(db: Db): number {
 }
 
 /**
- * 个股超跌反弹：昨天大跌、今天盘中强反包（昨日 -2% + 今日 +5%）。
+ * 个股超跌反包：先真超跌（昨跌 ≤-2% 阴线 + 五项超跌特征中三项，排除 ST），
+ * 再真反包（盘中越过昨日开盘价、涨幅 3%~8%、量能 <1.3× 昨日）。口径与回测见 stock-reversal.ts。
  *
  * 候选池三路都是动量型，天然排除"昨天大跌的票"——超声电子 11-30 跌 2.3%、
  * 12-01 涨停 9.98% 系统毫无反应，补这条独立信号。
- * 强窗内 warn（飞书+桌面），窗外 info（只进铃铛）。每条都记决策日志，
- * 包括午后的一般反转，方便回看"系统当时看到了什么"。失败不上抛。
+ * 一律 info（只进铃铛，不弹窗不推飞书）。每条都记决策日志，方便回看"系统当时看到了什么"。失败不上抛。
  */
 function stockReversalNotify(db: Db): number {
   try {
@@ -108,7 +108,7 @@ function stockReversalNotify(db: Db): number {
         ts: shanghaiTs(), event: "stock_reversal",
         code: s.code, name: s.name, detail: `${s.title}｜${s.body}`,
         severity: s.level, notified: sent, dedupeKey: s.dedupeKey,
-        extra: { strength: s.strength, netPct: s.netPct },
+        extra: { strength: s.strength, netPct: s.netPct, score: s.score, volRatio: s.volRatio },
       }));
       if (sent) n++;
     }
