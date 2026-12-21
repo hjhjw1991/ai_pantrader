@@ -62,7 +62,7 @@ const snap = (ts: string, code: string, price: number) =>
 const card = (): SignalCard => ({
   ts: "2026-08-05 10:00:00.000", phase: "盘中", strategyId: "t", strategyName: "t",
   env: { gear: "中性", targetPosition: 0.4, reasons: [], factors: [], lowConfidenceFactors: [] },
-  candidates: [], holdings: [], warnings: [], advisorInfluenced: false,
+  candidates: [], holdings: [], warnings: [],
 } as any);
 
 describe("时段与名单", () => {

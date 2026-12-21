@@ -259,7 +259,6 @@ export function CardMeta({
       <KV label="策略" hint={`归因键 ${card.strategyId} —— 台账按它分组，不随改名变化`}>
         {card.strategyName}
       </KV>
-      <KV label="Advisor 改过">{card.advisorInfluenced ? "是" : "否"}</KV>
       <KV label="在市标的" hint={`${universe.unknownListDate} 只上市日未知`}>
         <Num v={universe.total} kind="int" />
       </KV>

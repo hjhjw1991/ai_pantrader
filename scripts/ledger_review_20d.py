@@ -3,7 +3,7 @@
 """
 账本弱点复盘（复用 lib/ledger/winrate.ts + review.ts 的口径）。
 
-口径（spec §11 / §5.3，与前端仪表盘完全一致）：
+口径（spec §11，与前端仪表盘完全一致）：
   - 只 JOIN 有 outcome 的行（INNER JOIN），且排除：
       NOT_VOID  : verdict = '作废'  -> 决策晚于成交日 09:25，当它不存在
       NOT_DIRTY : dirty_reason 非空 -> 复权/停牌跳变脏数据，不进统计

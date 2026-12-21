@@ -25,14 +25,6 @@ export {
 } from "@/lib/strategy/engine";
 export type { EngineDeps } from "@/lib/strategy/engine";
 
-export {
-  STRATEGY_SCHEMA_VERSION, PTSTRAT_EXT, exportStrategyPackage, importStrategyPackage,
-  serializeStrategyPackage, parseStrategyPackage, packagePayloadSha256,
-  writeStrategyPackage, readStrategyPackage,
-} from "@/lib/strategy/package";
-export type {
-  StrategyPackage, PackageMeta, ExportInput, ImportOptions, ImportResult,
-} from "@/lib/strategy/package";
 
 export { indexYaml, locate } from "@/lib/strategy/yaml-pos";
 export type { YamlIndex, YamlSpan } from "@/lib/strategy/yaml-pos";

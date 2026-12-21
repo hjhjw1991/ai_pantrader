@@ -1085,8 +1085,6 @@ export function createStrategyEngine(deps: EngineDeps): StrategyEngine {
       candidates,
       holdings,
       warnings: w.list,
-      // Advisor 是侧挂的：要不要改这张卡由 advisor 层决定，引擎自己不调它
-      advisorInfluenced: false,
     };
   };
 }

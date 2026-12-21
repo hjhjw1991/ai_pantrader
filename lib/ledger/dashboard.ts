@@ -57,7 +57,6 @@ export interface TimelinePoint {
   stopPx: number | null;
   evalHorizon: EvalHorizon;
   validUntil: string;
-  advisorInfluenced: boolean;
   settled: boolean;
   verdict: Verdict | null;
   /** 未结算时为 null —— 不拿当前浮盈冒充结算结果 */
@@ -191,7 +190,7 @@ export function predictionTimeline(
   const w = predWhere(filter);
   const rows = db.prepare(
     `SELECT p.id, p.ts, p.code, p.phase, p.action, p.trigger_px, p.stop_px,
-            p.eval_horizon, p.valid_until, p.advisor_influenced,
+            p.eval_horizon, p.valid_until,
             o.verdict, o.actual_pct, o.error_type, o.settled_at, o.attribution
      FROM prediction p LEFT JOIN outcome o ON o.pred_id = p.id
      WHERE 1=1${w.sql}
@@ -210,7 +209,6 @@ export function predictionTimeline(
     stopPx: r.stop_px,
     evalHorizon: r.eval_horizon as EvalHorizon,
     validUntil: r.valid_until,
-    advisorInfluenced: r.advisor_influenced === 1,
     settled: r.verdict != null,
     verdict: (r.verdict ?? null) as Verdict | null,
     actualPct: r.actual_pct ?? null,

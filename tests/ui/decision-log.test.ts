@@ -31,7 +31,7 @@ const cand = (code: string, action: Candidate["action"] = "买入", extra: Parti
 const card = (gear: any, cands: Candidate[], warnings: string[] = []): SignalCard => ({
   ts: TS, phase: "盘中", strategyId: "t", strategyName: "t",
   env: { gear, targetPosition: 0.4, reasons: [], factors: [], lowConfidenceFactors: [] },
-  candidates: cands, holdings: [], warnings, advisorInfluenced: false,
+  candidates: cands, holdings: [], warnings,
 });
 
 describe("buildDecisionEntry — 纯构造", () => {

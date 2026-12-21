@@ -803,7 +803,7 @@ export function predictions(db: Db, limit = 200): Prediction[] {
   const rows = db
     .prepare(
       `SELECT id, ts, phase, code, strategy_id, strategy_ver, action, account, trigger_px, stop_px,
-              size, thesis, gear, eval_horizon, valid_until, advisor_influenced
+              size, thesis, gear, eval_horizon, valid_until
        FROM prediction ORDER BY ts DESC LIMIT ?`
     )
     .all(limit) as Array<Record<string, unknown>>;
@@ -824,7 +824,6 @@ export function predictions(db: Db, limit = 200): Prediction[] {
     gear: r.gear as EnvGear,
     evalHorizon: Number(r.eval_horizon) as Prediction["evalHorizon"],
     validUntil: r.valid_until as string,
-    advisorInfluenced: Number(r.advisor_influenced) === 1,
   }));
 }
 
@@ -875,14 +874,13 @@ export interface SettledRow {
   phase: Phase;
   verdict: Verdict;
   errorType: ErrorType | null;
-  advisorInfluenced: boolean;
   actualPct: number;
 }
 
 export function settledPredictions(db: Db): SettledRow[] {
   const rows = db
     .prepare(
-      `SELECT p.phase, p.advisor_influenced, o.verdict, o.error_type, o.actual_pct
+      `SELECT p.phase, o.verdict, o.error_type, o.actual_pct
        FROM outcome o JOIN prediction p ON p.id = o.pred_id
       -- 作废（晚决策）当它不存在，口径同 lib/ledger/query.ts NOT_VOID
       WHERE o.verdict != '作废'`
@@ -892,42 +890,10 @@ export function settledPredictions(db: Db): SettledRow[] {
     phase: r.phase as Phase,
     verdict: r.verdict as Verdict,
     errorType: (r.error_type as ErrorType) ?? null,
-    advisorInfluenced: Number(r.advisor_influenced) === 1,
     actualPct: Number(r.actual_pct ?? 0),
   }));
 }
 
-// ═══════════════════════════ Advisor ═══════════════════════════
-
-export interface AdvisorRow {
-  ts: string;
-  code: string;
-  slot: string;
-  value: string | null;
-  mode: string;
-  model: string | null;
-  confidence: number | null;
-  degraded: boolean;
-}
-
-export function advisorOutputs(db: Db, limit = 50): AdvisorRow[] {
-  const rows = db
-    .prepare(
-      `SELECT ts, code, slot, value, mode, model, confidence, degraded
-       FROM advisor_output ORDER BY ts DESC LIMIT ?`
-    )
-    .all(limit) as Array<Record<string, unknown>>;
-  return rows.map((r) => ({
-    ts: r.ts as string,
-    code: r.code as string,
-    slot: r.slot as string,
-    value: (r.value as string) ?? null,
-    mode: r.mode as string,
-    model: (r.model as string) ?? null,
-    confidence: r.confidence === null ? null : Number(r.confidence),
-    degraded: Number(r.degraded) === 1,
-  }));
-}
 
 // ═══════════════════════════ 回测存档 ═══════════════════════════
 

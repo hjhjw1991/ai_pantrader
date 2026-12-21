@@ -138,9 +138,6 @@ export function planPredictions(
       gear: card.env.gear,
       evalHorizon: horizon,
       validUntil,
-      // 引擎自己声明有没有被 Advisor 改过。这里绝不默认 false ——
-      // 默认值会把"有 Claude 参与"的样本混进对照组，A/B 差值就是假的
-      advisorInfluenced: card.advisorInfluenced,
     };
   });
 }

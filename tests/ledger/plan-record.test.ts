@@ -26,7 +26,6 @@ function card(over: Partial<SignalCard> = {}): SignalCard {
     candidates: [c("300502", "买入")],
     holdings: [c("600519", "持有")],
     warnings: [],
-    advisorInfluenced: false,
     ...over,
   };
 }
@@ -169,11 +168,6 @@ describe("plan/record 落台账", () => {
     expect(planValidUntil(db, "2026-08-04", 5)).toBe("2026-08-11");
   });
 
-  it("advisorInfluenced 原样透传，绝不默认 false —— 默认值会把 A/B 差值弄成假的", () => {
-    recordPlan(db, card({ advisorInfluenced: true }), "2026-08-04", "2026-08-04T09:15:00+08:00");
-    const rows = db.prepare("SELECT advisor_influenced FROM prediction").all() as any[];
-    expect(rows.every(r => r.advisor_influenced === 1)).toBe(true);
-  });
 
   it("空卡不写也不报错：防守档 0 仓、或全被过滤器否决，都是正常结果", () => {
     const r = recordPlan(db, card({ candidates: [], holdings: [] }), "2026-08-04", "2026-08-04T09:15:00+08:00");

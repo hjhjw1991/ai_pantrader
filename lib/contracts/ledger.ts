@@ -44,8 +44,6 @@ export interface Prediction {
   /** 判定期限，对齐龙虎榜自带的 D1/D5/D10 */
   evalHorizon: 1 | 5 | 10 | 20 | 30;
   validUntil: string;
-  /** Claude 是否改过这条信号，A/B 量化贡献要靠它分组（spec §5.3） */
-  advisorInfluenced: boolean;
 }
 
 /**
@@ -125,8 +123,6 @@ export interface WinRateStats {
   rate: number;
   byPhase: Record<Phase, { total: number; hit: number }>;
   byErrorType: Record<string, number>;
-  /** 有 Advisor 参与 vs 无参与的命中率对比（spec §5.3） */
-  advisorAB: { with: { total: number; hit: number }; without: { total: number; hit: number } };
 }
 
 /** 某类错误高频 → 触发对应参数调整建议。只出建议，不自动改参。 */

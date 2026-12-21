@@ -33,8 +33,6 @@ export interface LedgerFilter {
   account?: AccountType;
   phase?: Phase;
   horizon?: EvalHorizon;
-  /** 只看 Advisor 改过 / 没改过的那一臂 */
-  advisorInfluenced?: boolean;
 }
 
 /**
@@ -54,10 +52,6 @@ export function predWhere(f: LedgerFilter = {}, alias = "p"): { sql: string; par
   if (f.account) { parts.push(`${alias}.account = ?`); params.push(f.account); }
   if (f.phase) { parts.push(`${alias}.phase = ?`); params.push(f.phase); }
   if (f.horizon) { parts.push(`${alias}.eval_horizon = ?`); params.push(f.horizon); }
-  if (f.advisorInfluenced !== undefined) {
-    parts.push(`${alias}.advisor_influenced = ?`);
-    params.push(f.advisorInfluenced ? 1 : 0);
-  }
   return { sql: parts.length ? ` AND ${parts.join(" AND ")}` : "", params };
 }
 
@@ -68,7 +62,7 @@ export interface PredictionRow {
   /** 033 加的止盈价；绕过迁移直接建的测试表可能没有，读侧按 null 处理 */
   take_profit_px?: number | null;
   size: number | null; thesis: string | null; gear: string | null;
-  eval_horizon: number; valid_until: string; advisor_influenced: number;
+  eval_horizon: number; valid_until: string;
   /** 028 迁移加的，NOT NULL DEFAULT '低吸'；绕过迁移直接建的测试表可能没有，读侧按缺省处理 */
   entry_type?: string | null;
 }
@@ -76,7 +70,7 @@ export interface PredictionRow {
 export const PRED_COLS =
   `p.id, p.ts, p.phase, p.code, p.strategy_id, p.strategy_ver, p.action, p.account, p.trigger_px,
    p.stop_px, p.take_profit_px, p.size, p.thesis, p.gear, p.eval_horizon, p.valid_until,
-   p.advisor_influenced, p.entry_type`;
+   p.entry_type`;
 
 /**
  * 统计口径：作废的结算（决策晚于成交日 09:25，见 Verdict）当它不存在。
@@ -118,7 +112,6 @@ export function toPrediction(r: PredictionRow): Prediction {
     gear: r.gear as Prediction["gear"],
     evalHorizon: r.eval_horizon as EvalHorizon,
     validUntil: r.valid_until,
-    advisorInfluenced: r.advisor_influenced === 1,
   };
 }
 

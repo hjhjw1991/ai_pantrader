@@ -134,7 +134,6 @@ export interface SignalCard {
   holdings: Candidate[];
   /** 数据覆盖率警告：有缺口就必须出现在卡上 */
   warnings: string[];
-  advisorInfluenced: boolean;
   /**
    * 情绪周期阶段。**可选**：只有判阶段的择时器（五段状态机）才给，判不出来也不给。
    * 它是影子盘按阶段分组统计的键 —— 猜一个出来会污染分组，所以宁缺毋滥。

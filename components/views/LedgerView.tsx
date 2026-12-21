@@ -147,33 +147,6 @@ export default function LedgerPage() {
           )}
         </Panel>
 
-        <Panel title="Advisor A/B" hint="Claude 改过的信号 vs 没改过的（spec §5.3）">
-          {stats === null ? (
-            <NoRows what="无已结算样本" />
-          ) : (
-            <>
-              <KV
-                label="有 Advisor 参与"
-                hint={`${stats.advisorAB.with.hit}/${stats.advisorAB.with.total}`}
-              >
-                <Num v={stats.ab.withRate} kind="ratio" />
-              </KV>
-              <KV
-                label="无 Advisor 参与"
-                hint={`${stats.advisorAB.without.hit}/${stats.advisorAB.without.total}`}
-              >
-                <Num v={stats.ab.withoutRate} kind="ratio" />
-              </KV>
-              <KV label="差值（百分点）" hint={`每臂至少需 ${stats.ab.minSamplePerArm} 条`}>
-                <Num v={stats.ab.deltaPct} kind="pct" dir />
-              </KV>
-              {/* comparable=false 时台账层不给差值。前端也不许自己相除凑一个出来 */}
-              <p className={`mt-2 text-[11px] ${stats.ab.comparable ? "text-ink-3" : "text-warn"}`}>
-                {stats.ab.note}
-              </p>
-            </>
-          )}
-        </Panel>
 
         <Panel
           title="参数调整建议"
@@ -292,7 +265,6 @@ export default function LedgerPage() {
                   <th className="text-right">触发价</th>
                   <th className="text-right">止损价</th>
                   <th className="text-right">期限</th>
-                  <th>Advisor</th>
                   <th>判定</th>
                   <th className="text-right">实际涨跌</th>
                   <th>错误类型</th>
@@ -315,7 +287,6 @@ export default function LedgerPage() {
                       <Num v={t.prediction.stopPx} />
                     </td>
                     <td className="num text-ink-2">D{t.prediction.evalHorizon}</td>
-                    <td>{t.prediction.advisorInfluenced ? <Tag tone="info">改过</Tag> : "—"}</td>
                     <td>
                       {t.outcome === null ? (
                         <Tag>未结算</Tag>

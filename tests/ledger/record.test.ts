@@ -15,31 +15,16 @@ beforeEach(() => { ({ db, dir } = tmpDb()); });
 afterEach(() => cleanup(db, dir));
 
 describe("ledger/record", () => {
-  it("写入后能原样读回，advisorInfluenced 落库为真值", () => {
-    recordPrediction(db, mkPred({ id: "a", advisorInfluenced: true }));
-    recordPrediction(db, mkPred({ id: "b", advisorInfluenced: false }));
-
-    const raw = db.prepare("SELECT id, advisor_influenced FROM prediction ORDER BY id")
-      .all() as any[];
-    expect(raw).toEqual([
-      { id: "a", advisor_influenced: 1 },
-      { id: "b", advisor_influenced: 0 },
-    ]);
+  it("写入后能原样读回", () => {
+    recordPrediction(db, mkPred({ id: "a" }));
 
     const back = getPrediction(db, "a");
     expect(back).toMatchObject({
       id: "a", code: "300502", action: "买入", account: "卫星",
-      evalHorizon: 5, advisorInfluenced: true,
+      evalHorizon: 5,
     });
   });
 
-  it("advisorInfluenced 不是布尔值就拒收 —— undefined 静默算成 false 会污染 A/B 的对照组", () => {
-    const bad = mkPred();
-    delete (bad as any).advisorInfluenced;
-    expect(() => recordPrediction(db, bad)).toThrow(/advisorInfluenced/);
-    expect(() => recordPrediction(db, mkPred({ advisorInfluenced: 1 as any }))).toThrow(/advisorInfluenced/);
-    expect(db.prepare("SELECT COUNT(*) n FROM prediction").get() as any).toEqual({ n: 0 });
-  });
 
   it("非法 evalHorizon 拒收 —— 对账要靠它对齐龙虎榜 D1/D5/D10/D20/D30", () => {
     expect(() => recordPrediction(db, mkPred({ evalHorizon: 3 as any }))).toThrow(/evalHorizon/);

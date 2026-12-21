@@ -186,7 +186,6 @@ export function createV2Engine(deps: V2Deps) {
       candidates,
       holdings,
       warnings: w.list,
-      advisorInfluenced: false,
       // 只在判出阶段时才带这个键：baseline 择时器不判阶段，带上 undefined 也会改卡片形状
       ...(stage !== undefined ? { stage } : {}),
       ...(advice !== undefined ? { advice } : {}),

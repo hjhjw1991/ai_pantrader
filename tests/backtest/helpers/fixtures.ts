@@ -213,6 +213,6 @@ export function makeCard(
 ): SignalCard {
   return {
     ts, phase, strategyId: "test-strat", strategyName: "test-strat", env: NEUTRAL_ENV,
-    candidates, holdings, warnings: [], advisorInfluenced: false,
+    candidates, holdings, warnings: [],
   };
 }

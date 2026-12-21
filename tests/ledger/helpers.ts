@@ -87,7 +87,6 @@ export function mkPred(over: Partial<Prediction> = {}): Prediction {
     gear: "中性",
     evalHorizon: 5,
     validUntil: "2026-08-10",
-    advisorInfluenced: false,
     ...over,
   };
 }
@@ -96,11 +95,10 @@ export function mkPred(over: Partial<Prediction> = {}): Prediction {
 export function insertPredRow(db: Db, p: Prediction): void {
   db.prepare(
     `INSERT INTO prediction (id, ts, phase, code, strategy_id, action, account, trigger_px,
-       stop_px, size, thesis, gear, eval_horizon, valid_until, advisor_influenced)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       stop_px, size, thesis, gear, eval_horizon, valid_until)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).run(p.id, p.ts, p.phase, p.code, p.strategyId, p.action, p.account, p.triggerPx,
-        p.stopPx, p.size, p.thesis, p.gear, p.evalHorizon, p.validUntil,
-        p.advisorInfluenced ? 1 : 0);
+        p.stopPx, p.size, p.thesis, p.gear, p.evalHorizon, p.validUntil);
 }
 
 export function insertOutcomeRow(
@@ -124,7 +122,6 @@ export function seedSettled(
   opts: {
     idPrefix: string;
     hits: number;
-    advisorInfluenced: boolean;
     phase?: Prediction["phase"];
     code?: string;
     errorType?: ErrorType | null;
@@ -141,7 +138,6 @@ export function seedSettled(
       phase: opts.phase ?? "盘后",
       code: opts.code ?? "300502",
       account: opts.account ?? "卫星",
-      advisorInfluenced: opts.advisorInfluenced,
     }));
     insertOutcomeRow(db, id, hit ? "命中" : "偏差", hit ? 8 : -6,
       hit ? null : (opts.errorType ?? "逆势扛"));

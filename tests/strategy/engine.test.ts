@@ -503,9 +503,6 @@ describe("信号卡", () => {
     expect(card.strategyId).toBe("t");
   });
 
-  it("advisorInfluenced 恒为 false —— 引擎本身不调 Advisor", () => {
-    expect(run().advisorInfluenced).toBe(false);
-  });
 
   it("当日有数据缺口时必须出现在 warnings", () => {
     const view = makeView({

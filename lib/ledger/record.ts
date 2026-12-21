@@ -22,17 +22,8 @@ export class LedgerConflictError extends Error {
 
 /**
  * 写入前校验。
- *
- * advisorInfluenced 必须是真布尔值：A/B 量化 Claude 的边际贡献（spec §5.3）
- * 完全靠这个字段分组，undefined 被静默当成 false 会把「有 Claude 参与」的样本
- * 混进对照组，得出的差值是假的 —— 这比缺数据更糟，因为看不出来。
  */
 function assertPrediction(p: Prediction): void {
-  if (typeof p.advisorInfluenced !== "boolean") {
-    throw new Error(
-      `prediction ${p.id}: advisorInfluenced 必须显式给 true/false（收到 ${typeof p.advisorInfluenced}）`
-    );
-  }
   if (!EVAL_HORIZONS.includes(p.evalHorizon)) {
     throw new Error(
       `prediction ${p.id}: evalHorizon 只能是 ${EVAL_HORIZONS.join("/")}（对齐龙虎榜 D1..D30 标签），收到 ${p.evalHorizon}`
@@ -50,7 +41,7 @@ function assertPrediction(p: Prediction): void {
 function fingerprint(p: Prediction): string {
   return JSON.stringify([
     p.ts, p.phase, p.code, p.strategyId, p.strategyVersion, p.action, p.account, p.triggerPx, p.stopPx,
-    p.size, p.thesis, p.gear, p.evalHorizon, p.validUntil, p.advisorInfluenced,
+    p.size, p.thesis, p.gear, p.evalHorizon, p.validUntil,
     // 缺省即低吸：老行读回来是"低吸"，新写的不带字段也是"低吸"，两者必须算同一内容
     entryTypeOf(p.entryType),
   ]);
@@ -85,11 +76,11 @@ export function recordPrediction(db: Db, p: Prediction): void {
   db.prepare(
     `INSERT INTO prediction (id, ts, phase, code, strategy_id, strategy_ver, action, account,
        trigger_px, stop_px, take_profit_px, size, thesis, gear, eval_horizon, valid_until,
-       advisor_influenced, entry_type)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+       entry_type)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).run(p.id, p.ts, p.phase, p.code, p.strategyId, p.strategyVersion, p.action, p.account,
         p.triggerPx, p.stopPx, p.takeProfitPx, p.size, p.thesis, p.gear, p.evalHorizon,
-        p.validUntil, p.advisorInfluenced ? 1 : 0, entryTypeOf(p.entryType));
+        p.validUntil, entryTypeOf(p.entryType));
 }
 
 /** 整卡信号一起落库：一条非法就整批回滚，避免半张信号卡进台账 */

@@ -6,12 +6,11 @@ import { ExportForm, ImportDryRunForm, StrategyManager } from "@/components/form
 import { ParamPanel } from "@/components/ParamPanel";
 import { StrategyRawEditor } from "@/components/StrategyRawEditor";
 import { appliedMigrations, dbUnavailable, readDb } from "@/lib/ui/db";
-import { fmtAge, fmtAmount, fmtTs, ageMinutes } from "@/lib/ui/format";
+import { fmtAmount, fmtTs } from "@/lib/ui/format";
 import { unavailable } from "@/lib/ui/derive";
 import { systemStatus } from "@/lib/ui/status";
 import { scheduleStatus, storageInfo } from "@/lib/ui/settings-info";
 import {
-  advisorOutputs,
   calendarRange,
   getMetaValue,
   tableCountsCached,
@@ -32,7 +31,7 @@ import {
 export const dynamic = "force-dynamic";
 
 /**
- * 设置。spec §13：数据库路径、导入导出、Advisor 模式、源健康、调度状态。
+ * 设置。spec §13：数据库路径、导入导出、源健康、调度状态。
  *
  * 另外把两件"必须看得见"的东西完整摊在这里：源健康明细 与 缺口清单。
  * 这两块在顶部状态条里只有一个灯，明细在这一页 —— 免费非官方接口会掉线/限频/改字段，
@@ -53,7 +52,6 @@ export default function SettingsPage() {
   const cal = calendarRange(db);
   const gaps = unresolvedGaps(db);
   const cfg = readStrategyConfig();
-  const advisor = advisorOutputs(db, 20);
   const startDate = getMetaValue(db, "system_start_date");
   const strategyList = listStrategies();
   const activeStrategy = activeStrategyId();
@@ -84,32 +82,6 @@ export default function SettingsPage() {
           </p>
         </Panel>
 
-        <Panel title="Advisor 模式" hint="有 Claude 是增强，没 Claude 系统功能完整（D2/D3）">
-          {advisor.length === 0 ? (
-            <>
-              <NoRows
-                what="advisor_output 表为空"
-                hint="从未调用过模型。这不等于已配置为 null 模式 —— 模式由 advisor 层决定，不在前端"
-              />
-              <p className="mt-2 text-ink-3 text-[11px]">
-                模式取值：null / claude-cli / claude-api。每次填槽都会留结构化快照
-                （提示词哈希 + 输入快照哈希），否则回测不可复现（spec §5.2）。
-              </p>
-            </>
-          ) : (
-            <>
-              <KV label="最近一次">{fmtTs(advisor[0].ts, true)}</KV>
-              <KV label="模式">{advisor[0].mode}</KV>
-              <KV label="模型">{advisor[0].model ?? "—"}</KV>
-              <KV label="置信度">
-                <Num v={advisor[0].confidence} kind="ratio" />
-              </KV>
-              <KV label="降级">
-                {advisor[0].degraded ? <Tag tone="warn">是</Tag> : <Tag>否</Tag>}
-              </KV>
-            </>
-          )}
-        </Panel>
 
         <Panel title="执行模式" tone="warn" hint="红线：不自动下单">
           <KV label="当前模式">{s.executionMode === "paper" ? "paper 模拟" : "manual 手工"}</KV>
@@ -355,10 +327,6 @@ export default function SettingsPage() {
           ) : (
             <p className="mt-3 text-ink-3">dataDir 下还没有 .ptbak 文件。</p>
           )}
-          <p className="mt-2 text-ink-3 text-[11px]">
-            策略包（.ptstrat = strategy.yaml + factors.lock + 回测成绩 + meta）
-            由策略层导出，不在本页 —— 它需要因子注册表来生成 factors.lock。
-          </p>
         </Panel>
 
         <Panel title="导入" tone="warn" hint="只提供 dry-run；真正导入走 CLI">

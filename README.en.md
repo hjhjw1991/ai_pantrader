@@ -248,7 +248,7 @@ pnpm db:import <f.ptbak> merge newer
 
 These are hard constraints with assertions guarding them in CI. Read them before changing anything:
 
-- **`lib/data/` is the only directory allowed to make network requests** (sole exception: the advisor transport layer, separately annotated)
+- **`lib/data/` is the only directory allowed to make network requests**
 - **The factor and strategy layers may not touch the database or read the system clock.** Data enters only through `PointInTimeView`, and "now" can only be `view.asOf` — otherwise a backtest peeks at the future, and you cannot tell that it did
 - **A failed collection never silently returns empty.** It must throw or record a `data_gap`. An empty response body is a classic symptom of rate limiting, not "no data today"
 - **All timestamps are Shanghai wall-clock time**, to millisecond precision (`source_health`'s primary key needs it)
@@ -282,9 +282,12 @@ These are hard constraints with assertions guarding them in CI. Read them before
 - **Two other portfolio risk limits cannot be computed**: industry classification and core/satellite tagging have no input source. The engine lists them under "unevaluated conditions" on the signal card and **never quietly treats them as passed**
 - **Backtests only exercise one of the three candidate sources**: the code→industry map has no historical versions, so injecting it into a replay would leak the future. With it absent, the "sector leader" and "volume-price" sources switch themselves off and only the limit-up pool is tested. The backtest report states how many days actually produced candidates, alongside data coverage
 - **The limit-up pool has a short history and cannot be backfilled**: it is a same-day-only snapshot, so ledger samples can only accumulate going forward
-- **Two advisor transport layers are unverified against real endpoints**
 - **macOS clamshell sleep cannot be blocked**: `caffeinate` cannot prevent it. If you want complete intraday data, keep the lid open
 - A handful of securities have no real-time snapshot (long suspensions / some Beijing Stock Exchange names); whole-market coverage is about 99.9%
+
+## Planned features
+
+- **AI advisor** (design still open): have Claude suggest adjustments to the engine's signal card before the open — gear override, candidate score nudges, missed sectors, risk notes. The old implementation was never wired into the cockpit and was removed in 2026-12; constraints for a redo (fill predefined slots only, snapshot every call so backtests replay, A/B against non-AI signals) are in `docs/ARCHITECTURE.md` §5
 
 ## Contributing
 

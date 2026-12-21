@@ -104,7 +104,6 @@ function expectParity(v1: SignalCard, v2: SignalCard): void {
   expect(v2.phase).toBe(v1.phase);
   expect(v2.strategyId).toBe(v1.strategyId);
   expect(v2.strategyName).toBe(v1.strategyName);
-  expect(v2.advisorInfluenced).toBe(v1.advisorInfluenced);
 
   expect(v2.env.gear).toBe(v1.env.gear);
   expect(v2.env.targetPosition).toBe(v1.env.targetPosition);

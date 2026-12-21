@@ -15,8 +15,7 @@ tmp/
 .DS_Store
 *.tsbuildinfo
 
-# 环境变量文件。lib/advisor/claude-api.ts 读 ANTHROPIC_API_KEY，
-# 迟早有人会建一个 .env 把 key 写进去 —— 那时它默认是会被 commit 的。
+# 环境变量文件。迟早有人会建一个 .env 把 key（飞书 webhook、将来的 ANTHROPIC_API_KEY）写进去 —— 那时它默认是会被 commit 的。
 .env
 .env.*
 !.env.example

@@ -28,7 +28,7 @@ const cand = (code: string, action: Candidate["action"] = "买入", extra: Parti
 const card = (gear: any, cands: Candidate[]): SignalCard => ({
   ts: "2026-08-05 10:00:00.000", phase: "盘中", strategyId: "t", strategyName: "t",
   env: { gear, targetPosition: 0.4, reasons: [], factors: [], lowConfidenceFactors: [] },
-  candidates: cands, holdings: [], warnings: [], advisorInfluenced: false,
+  candidates: cands, holdings: [], warnings: [],
 });
 
 describe("通知去重", () => {

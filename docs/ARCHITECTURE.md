@@ -43,12 +43,10 @@ lib/contracts/  类型契约（各层之间只认它）
 这四条是其余所有约束的地基，也是本仓库最容易被无意破坏的地方。
 它们**已经有测试守着**，不是口头约定。
 
-### 断言 1：`ADVISOR=null` 时全套测试必须绿
+### 断言 1：（空缺）AI 顾问不在时全套测试必须绿
 
-AI 顾问是可选层。默认实现是 `lib/advisor/null.ts`，什么都不改。
-
-> 为什么：有 AI / 无 AI 如果是两套代码路径，其中一套永远缺测试。
-> 见 `lib/advisor/index.ts`。
+原本守的是 `ADVISOR=null` 路径。AI 顾问层 2026-12 已整体移除（从未接进作战台），
+编号保留，等它回来时恢复：有 AI / 无 AI 必须是同一条代码路径，否则其中一套永远缺测试。
 
 ### 断言 2：`lib/factors/` 不许有 IO 与未来函数
 
@@ -107,31 +105,16 @@ grep -rE "\bdb\.|prisma\.|sqlite" lib/factors/ lib/strategy/    # 必须零命�
 
 ---
 
-## §5 AI 顾问层
+## §5 AI 顾问层（待做，当前未实现）
 
-### §5.1 实现选择顺序
+2026-12 删除了从未接进作战台的旧实现（`lib/advisor/`、信号卡上的「Advisor 改过」、台账的 A/B 面板）。
+以后重做时沿用这三条约束：
 
-探测到 `claude` CLI → 用子进程（`lib/advisor/claude-cli.ts`）；
-探测到 `ANTHROPIC_API_KEY` → 直连 Messages API（`lib/advisor/claude-api.ts`）；
-`ADVISOR` 环境变量显式指定时优先（设置页可强制）。
+- **只填预定义槽位**（档位修正、候选加减分、补漏板块、风险提示），不自由改写信号 —— 否则回测无法回放
+- **每次填槽留结构化快照**：提示词哈希 + 输入快照哈希分开存，时间戳取 `view.asOf`
+- **§5.3 with/without A/B**（迁移 007 的注释引用这一节）：只标记真的改过信号的那些预测，按它分组算命中率；两臂不是随机分配，只描述不归因
 
-- 入口：`lib/advisor/index.ts` · 测试：`tests/advisor/factory.test.ts`
-
-### §5.2 每次填槽都要留结构化快照
-
-快照含**提示词哈希 + 输入快照哈希**，两者分开。时间戳取 `view.asOf` 而非 `Date.now()`。
-
-> 没有快照，回测就不可复现，断言 4 直接不成立。
-
-- `lib/advisor/prompt.ts`、`lib/advisor/store.ts`、`lib/contracts/advisor.ts`
-
-### §5.3 Advisor 的 with/without A/B
-
-`advisorInfluenced` 必须是真布尔值，且只标记**真的改过信号**的那些快照。
-只知道"顾问跑过"没用 —— 量化 AI 的边际贡献要靠这个字段分组。
-
-- `lib/advisor/apply.ts`、`lib/ledger/winrate.ts`、迁移 `007_advisor_run_id.sql`
-- 前端：台账页的「Advisor A/B」面板
+库里留着现成的落点，不必再加迁移：`advisor_output` 表（迁移 004 / 007）与 `prediction.advisor_influenced` 列（现在恒写默认 0）。
 
 ---
 
@@ -139,9 +122,8 @@ grep -rE "\bdb\.|prisma\.|sqlite" lib/factors/ lib/strategy/    # 必须零命�
 
 代码里另有两处按 `D<n>` 引用的决策：
 
-- **D2** —— `lib/advisor/index.ts` 的工厂是**全系统唯一允许对 Advisor 模式分支的地方**。
-  别处再出现 `if (hasClaude)` 就说明设计歪了：那意味着有/无 Claude 变成两套代码路径，
-  其中一套永远缺测试，§17 断言 1 也就失去意义。
+- **D2** —— （随 AI 顾问一起空缺）重做时，对顾问模式的分支只许出现在一个工厂里；
+  别处出现 `if (hasClaude)` 就说明有/无 Claude 变成了两套代码路径。
 - **D7** —— 策略 YAML 是参数的唯一真相源，见 [§9.1](#91-yaml-是参数的唯一真相源决策-d7)。
 
 ---
@@ -206,7 +188,7 @@ grep -rE "\bdb\.|prisma\.|sqlite" lib/factors/ lib/strategy/    # 必须零命�
 
 1. 结构校验（`lib/contracts/strategy.ts` 定结构）
 2. 取值区间校验（`lib/strategy/schema.ts`）
-3. `.ptstrat` 策略包的 `factors.lock`：因子缺失 / 版本不匹配要列清单（`lib/factors/registry.ts`）
+3. 因子引用：YAML 里写的因子名必须在注册表里（`lib/factors/registry.ts`）。`.ptstrat` 策略包导入导出从未接进界面，2026-12 已删除
 
 **导入非法值必须报出具体行号** —— 为此有 `lib/strategy/yaml-pos.ts` 这一整个模块。
 
@@ -314,7 +296,7 @@ T+1、涨跌停、滑点、手续费。**关掉任何一条回测都会虚高**�
 | 持仓 | 账户分离、浮盈亏、止损止盈线、硬线告警、组合风控占比 |
 | 台账 | 命中率仪表盘、错误类型分布、预测 vs 实际时间线 |
 | 实验室 | 选策略 + 调参 → 回测 → 净值/回撤/参数热力图/覆盖率 |
-| 设置 | 数据库路径、导入导出、Advisor 模式、源健康、调度状态 |
+| 设置 | 数据库路径、导入导出、源健康、调度状态 |
 
 推送走 SSE（`app/api/events/route.ts`）。**只有关键信号才响** ——
 只有 `critical` / `warn` 才弹桌面通知。

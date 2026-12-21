@@ -1,6 +1,6 @@
 import { ok, withDb } from "@/lib/ui/api";
 import { appliedMigrations } from "@/lib/ui/db";
-import { advisorOutputs, calendarRange, getMetaValue, tableCountsCached } from "@/lib/ui/queries";
+import { calendarRange, getMetaValue, tableCountsCached } from "@/lib/ui/queries";
 import { scheduleStatus, storageInfo } from "@/lib/ui/settings-info";
 import { systemStatus } from "@/lib/ui/status";
 import { loaderReady, readStrategyConfig } from "@/lib/ui/adapters/strategy";
@@ -11,7 +11,6 @@ export const runtime = "nodejs";
 export function GET() {
   return withDb((db) => {
     const cfg = readStrategyConfig();
-    const advisor = advisorOutputs(db, 1);
     const counted = tableCountsCached(db);
     return ok({
       storage: storageInfo(),
@@ -28,8 +27,6 @@ export function GET() {
         loaderReady: loaderReady(),
         ...(cfg.available ? { filePath: cfg.filePath, validated: cfg.validated } : { reason: cfg.reason }),
       },
-      // advisor_output 为空 = 从未调用过模型，不等于 null 模式
-      advisor: advisor[0] ?? null,
     });
   });
 }

@@ -5,11 +5,11 @@
  * 目标只有一个 —— 同一个错误不重复犯。它不承诺预测更准。
  *
  * 五步链条，每一步都可单独调用：
- *   1 record      信号落台账（含 eval_horizon / valid_until / advisor_influenced）
+ *   1 record      信号落台账（含 eval_horizon / valid_until）
  *   2 reconcile   到期对账，拿不到真价就不结算
  *   3 attribution 偏差归入固定四类错因（闭枚举，能计数才能驱动后面两步）
  *   4 suggest     某类错误超频 → 出参数建议（只出建议，不改 YAML）
- *   5 winrate / dashboard  胜率与切片，含 Advisor 的 A/B 对比
+ *   5 winrate / dashboard  胜率与切片
  *   6 review      推荐质量复盘：触发率 / 胜率 / 盈亏比 三关分开报
  */
 export * from "@/lib/ledger/query";
