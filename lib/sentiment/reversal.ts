@@ -77,6 +77,12 @@ export const REVERSAL_LATE_DEDUPE_PREFIX = "reversal:late:";
 export type ReversalStrength = "strong" | "late";
 
 /**
+ * 规则版本：写进决策日志，事后对账（lib/signals/outcome.ts）按版本分开统计。
+ * **改任何阈值都要改这个串**。2026-12-04 加了日内宽度崩盘口径（1c3857b）。
+ */
+export const RULE_VERSION = "2026-12-04";
+
+/**
  * 快照时点落在哪个强反转窗口（纯函数）。
  *
  * 用 toShanghaiWall 而不是直接截字符串：库里 / 测试里都可能出现带 Z 或偏移的 ISO 串，

@@ -168,6 +168,9 @@ export const EPHEMERAL_TABLES = [
   // 关注票的"现在多少钱"，每票一行、十几秒覆盖一次（migration 037）。
   // 不是历史：历史在 quote_snapshot 里（那张表进备份）。搬过去的只会是过期价格
   "quote_live",
+  // 提醒信号的事后对账（migration 040）。纯派生：decision_log（进备份）+ 行情重算即得，
+  // 换机后夜间 job 会自动重新结算
+  "signal_outcome",
 ];
 
 function sha256File(p: string): string {

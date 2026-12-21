@@ -6,8 +6,8 @@ import { positionAlerts, positionsView } from "@/lib/ui/views";
 import { latestQuotes, watchpool } from "@/lib/ui/queries";
 import { triggerDistance } from "@/lib/ui/derive";
 import { intradayMood } from "@/lib/sentiment/intraday";
-import { detectCrossDayReversal, readReversalContext } from "@/lib/sentiment/reversal";
-import { readStockReversals } from "@/lib/sentiment/stock-reversal";
+import { detectCrossDayReversal, readReversalContext, RULE_VERSION as REVERSAL_RULE } from "@/lib/sentiment/reversal";
+import { readStockReversals, RULE_VERSION as STOCK_REVERSAL_RULE } from "@/lib/sentiment/stock-reversal";
 import { diffAndNotify, diffHardLines, pushNotification } from "@/lib/ui/notify";
 import { buildDecisionEntry, logDecision } from "@/lib/ui/decision-log";
 import { syncIntradayWatch, type IntradayWatchSync } from "@/lib/data/intraday-watch";
@@ -79,7 +79,7 @@ function reversalNotify(db: Db): number {
     logDecision(db, buildDecisionEntry({
       ts, event: "reversal", detail: `${signal.title}｜${signal.body}`,
       severity: signal.level, notified: sent, dedupeKey: signal.dedupeKey,
-      extra: { strength: signal.strength },
+      extra: { strength: signal.strength, ruleVersion: REVERSAL_RULE },
     }));
     return sent ? 1 : 0;
   } catch {
@@ -108,7 +108,7 @@ function stockReversalNotify(db: Db): number {
         ts: shanghaiTs(), event: "stock_reversal",
         code: s.code, name: s.name, detail: `${s.title}｜${s.body}`,
         severity: s.level, notified: sent, dedupeKey: s.dedupeKey,
-        extra: { strength: s.strength, netPct: s.netPct, score: s.score, volRatio: s.volRatio },
+        extra: { strength: s.strength, netPct: s.netPct, score: s.score, volRatio: s.volRatio, ruleVersion: STOCK_REVERSAL_RULE },
       }));
       if (sent) n++;
     }

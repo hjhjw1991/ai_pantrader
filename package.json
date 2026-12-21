@@ -61,7 +61,8 @@
     "daemon:stop": "tsx scripts/daemon-stop.ts",
     "source:attrib": "tsx scripts/source_attribution.ts",
     "horizon:sweep": "tsx scripts/horizon_sweep.ts",
-    "deploy:time-exit": "tsx scripts/deploy_time_exit.ts"
+    "deploy:time-exit": "tsx scripts/deploy_time_exit.ts",
+    "signal:report": "tsx scripts/signal_report.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

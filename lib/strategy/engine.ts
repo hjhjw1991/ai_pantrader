@@ -477,6 +477,35 @@ const 量价默认 = { 均量窗口: 5, 放量倍数: 1.5, 新高窗口: 20, 多
 const 买点默认 = { 相对昨收: -0.03, 不高于MA5: false };
 
 /**
+ * 实际生效的买点及其来源。
+ *
+ * 为什么要亮出来（2026-12-21 圆桌）：策略 yaml 不进 git（.gitignore），本机那份写的是 −1%，
+ * 模板与引擎默认是 −3% —— 生产机上到底挂多少，看代码看不出来，只有跑起来的那台机器知道。
+ * 买点直接决定成交在哪批票上，它悄悄跟默认值不一致，回测和实盘就不是同一道题。
+ */
+export function effectiveBuyPoint(config: StrategyConfig): {
+  相对昨收: number;
+  不高于MA5: boolean | number;
+  source: "策略配置" | "引擎默认";
+  /** 与引擎默认不一致时的说明；一致为 null */
+  overrideNote: string | null;
+} {
+  const own = config.选股?.买点 ?? null;
+  const bp = { ...买点默认, ...(own ?? {}) };
+  const differs = bp.相对昨收 !== 买点默认.相对昨收 || bp.不高于MA5 !== 买点默认.不高于MA5;
+  const pct = (x: number): string => `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  return {
+    相对昨收: bp.相对昨收,
+    不高于MA5: bp.不高于MA5,
+    source: own ? "策略配置" : "引擎默认",
+    overrideNote: differs
+      ? `生效买点：昨收 ${pct(bp.相对昨收)}${bp.不高于MA5 === false ? "" : "（压 MA5）"}，来自策略配置，` +
+        `与引擎默认昨收 ${pct(买点默认.相对昨收)} 不同 —— 若非有意覆盖，回测/影子盘结论与实盘不是同一口径（依据见 engine.ts 买点默认）`
+      : null,
+  };
+}
+
+/**
  * 放量突破 + 均线多头排列。
  *
  * 两条同时满足才算数：放量抓的是"资金刚进来"，多头排列排掉"放量但趋势已坏"的出货。
@@ -1008,6 +1037,9 @@ export function createStrategyEngine(deps: EngineDeps): StrategyEngine {
     if (view.hasGap(date)) {
       warn(`${date} 存在未修复的数据缺口，回测须计入覆盖率`);
     }
+
+    const bpNote = effectiveBuyPoint(config).overrideNote;
+    if (bpNote !== null) warn(bpNote);
 
     const runner = makeRunner(deps.registry, config, view, date, warn);
     // 拿 asOf 的日期部分做对照：date 已经回落过，用它自己比自己永远相等

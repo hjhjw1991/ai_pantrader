@@ -212,6 +212,17 @@ describe("候选池", () => {
       expect(trig(withBuy("{ 相对昨收: 0.03, 不高于MA5: true }"))).toBe(10.5);
     });
 
+    it("策略配置覆盖了默认买点 → 卡片 warnings 亮出生效值与来源；与默认一致或没配 → 不提", () => {
+      const warns = (mutate?: (y: string) => string) =>
+        run(mutate ? { config: config(mutate) } : {}).warnings.filter(w => w.startsWith("生效买点"));
+      const w = warns(withBuy("{ 相对昨收: -0.01, 不高于MA5: false }"));
+      expect(w).toHaveLength(1);
+      expect(w[0]).toContain("昨收 -1.0%");
+      expect(w[0]).toContain("引擎默认昨收 -3.0%");
+      expect(warns()).toEqual([]);
+      expect(warns(withBuy("{ 相对昨收: -0.03, 不高于MA5: false }"))).toEqual([]);
+    });
+
     it("止损仍从触发价推 —— 买点动了止损要跟着动，不能各算各的", () => {
       const c = run().candidates.find(x => x.code === "600183")!;
       expect(c.stopPx).toBe(Math.round(c.triggerPx! * 0.95 * 100) / 100);

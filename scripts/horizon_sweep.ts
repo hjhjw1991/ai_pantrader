@@ -24,6 +24,7 @@ import {
   loadSampleBars, replayTrade, type ClosedSample, type ExitRule, type SampleBars,
 } from "@/lib/ledger/policy-lab";
 import { adjFactorOn, tradingDayOffset } from "@/lib/ledger/reconcile";
+import { clusteredStat, formatHalves, halvesStat, type DayObs } from "@/lib/stats/clustered";
 
 const argNum = (k: string, d: number): number => {
   const m = process.argv.find(a => a.startsWith(`--${k}=`));
@@ -82,27 +83,38 @@ interface Stat {
   /** 每占用交易日收益（百分点） */
   pctPerDay: number;
   avgHoldDays: number;
+  /**
+   * 每信号期望的标准误，**按基准日聚类**（lib/stats/clustered）。
+   * 2026-12-21 前这里是逐笔 SE：同一天的几笔同涨同跌，逐笔口径把 t 高估 2.5~4 倍，
+   * DEFAULT_MAX_HOLD_DAYS 注释里的"t 5.62"就是那么算出来的。
+   */
   se: number;
+  /** 逐笔观测（按基准日），给配对比较与分段用 */
+  obs: DayObs[];
 }
 function stat(set: readonly SampleBars[], exit: ExitRule): Stat {
   const pcts: number[] = [];
+  const obs: DayObs[] = [];
   let filled = 0;
   let days = 0;
   for (const sb of set) {
     const r = replayTrade(sb, { discountPct: null, windowDays: WINDOW }, exit);
     if (!r) continue;
-    pcts.push(r.triggered ? r.pct - COST : 0);
+    const x = r.triggered ? r.pct - COST : 0;
+    pcts.push(x);
+    obs.push({ day: sb.sample.base, ret: x });
     if (r.triggered) { filled++; days += r.holdDays; }
   }
   const n = pcts.length;
   const mean = n === 0 ? Number.NaN : pcts.reduce((a, b) => a + b, 0) / n;
-  const varr = n < 2 ? Number.NaN : pcts.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1);
-  const se = Number.isNaN(varr) || n === 0 ? Number.NaN : Math.sqrt(varr / n);
+  // SE 按基准日聚类（日度等权）；均值仍按笔，保持与历史报表同口径可比
+  const cs = clusteredStat(obs);
+  const se = cs.se === null ? Number.NaN : cs.se;
   return {
     n, filled, fillRate: n === 0 ? Number.NaN : filled / n, meanPct: mean,
     pctPerDay: days === 0 ? Number.NaN : (mean * n) / days,
     avgHoldDays: filled === 0 ? Number.NaN : days / filled,
-    se,
+    se, obs,
   };
 }
 
@@ -127,7 +139,7 @@ for (const h of HOLDS) {
 }
 
 console.log("\n[horizon] 持仓期 × 止盈（报样本外，按每信号期望与每日期望各排一次）");
-console.log("  持仓   止盈   每信号(内)  每信号(外)   每日(外)  占用   t(外)");
+console.log("  持仓   止盈   每信号(内)  每信号(外)   每日(外)  占用   t(外,按日聚类)");
 interface Row { h: number | null; tp: number | null; is: Stat; oos: Stat }
 const rows2: Row[] = [];
 for (const h of HOLDS) {
@@ -141,7 +153,7 @@ for (const r of rows2) {
     `  D${String(r.h ?? MAX_H).padStart(2)}  ${String(r.tp ?? "不设").padStart(4)}` +
     `  ${r.is.meanPct.toFixed(3).padStart(8)}%  ${r.oos.meanPct.toFixed(3).padStart(9)}%` +
     `  ${r.oos.pctPerDay.toFixed(3).padStart(7)}%  ${r.oos.avgHoldDays.toFixed(2).padStart(5)}` +
-    `  ${(r.oos.se > 0 ? r.oos.meanPct / r.oos.se : Number.NaN).toFixed(2).padStart(5)}`
+    `  ${(r.oos.se > 0 ? clusteredStat(r.oos.obs).t ?? Number.NaN : Number.NaN).toFixed(2).padStart(5)}`
   );
 }
 
@@ -383,5 +395,31 @@ for (const label of [
   );
 }
 console.log("  （尾部贡献 = 去掉最好的 1% 笔后均值掉掉的百分比；越高越靠极端尾部撑着）");
+
+/**
+ * ── 现行台账口径的显著性复核（按日聚类）────────────────────────────────
+ *
+ * DEFAULT_MAX_HOLD_DAYS = 1 的依据写着"t 5.62"，那是逐笔 SE。这里用同一批信号、
+ * 按基准日聚类重算：① D1/止盈5 自身是否显著为正；② 相对旧口径 D5/止盈5 的**配对差**
+ * （同一条信号两种离场各算一次相减，消掉"选到了什么票"的差异）是否显著、两段是否同向。
+ * 判语沿用 lib/stats/clustered：|t|≥2 且两段同向才叫可信。
+ */
+{
+  const live: ExitRule = { takeProfitPct: 5, stopPct: null, trailPct: null, maxHoldDays: 1 };
+  const a = stat(all, live);
+  const paired: DayObs[] = [];
+  for (const sb of all) {
+    const ra = replayTrade(sb, { discountPct: null, windowDays: WINDOW }, live);
+    const rb = replayTrade(sb, { discountPct: null, windowDays: WINDOW }, cur);
+    if (!ra || !rb) continue;   // 两种离场都能重放的才配对
+    const xa = ra.triggered ? ra.pct - COST : 0;
+    const xb = rb.triggered ? rb.pct - COST : 0;
+    paired.push({ day: sb.sample.base, ret: xa - xb });
+  }
+  console.log("\n[horizon] 现行台账口径 D1/止盈5（按日聚类、前后两段）");
+  console.log("  " + formatHalves(halvesStat(a.obs)).replace(/\n/g, "\n  "));
+  console.log("[horizon] 配对差 D1/止盈5 − D5/止盈5");
+  console.log("  " + formatHalves(halvesStat(paired)).replace(/\n/g, "\n  "));
+}
 
 db.close();

@@ -29,6 +29,7 @@ import { getMeta, setMeta, systemStartDate } from "@/lib/data/meta";
 import { refreshTableCounts } from "@/lib/data/table-counts";
 import { reconcile } from "@/lib/ledger/reconcile";
 import { attributeSettled } from "@/lib/ledger/attribution";
+import { settleSignalOutcomes } from "@/lib/signals/outcome";
 import { deriveSecurityMeta } from "@/lib/data/security-meta";
 import { MACRO_SECIDS } from "@/lib/data/sources/eastmoney";
 import { shanghaiTs, shanghaiWeekday, addDays } from "@/lib/data/clock";
@@ -732,6 +733,19 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
           stats.reviewSettled = r.stats.settled;
           stats.reviewNotified = r.notified ? 1 : 0;
         }
+      }
+
+      /**
+       * 提醒信号事后对账（大盘反转 / 个股超跌反包的 T+1、T+3）。同台账一样放在日线之后：
+       * 结算只认日线收盘。幂等，数据没到的留到明晚。观测设施，失败不影响夜间 job。
+       */
+      try {
+        const so = settleSignalOutcomes(db, date);
+        stats.signalOutcomeCreated = so.created;
+        stats.signalOutcomeSettled = so.settled;
+        stats.signalOutcomePending = so.pending;
+      } catch (e) {
+        console.error(`[night] 信号对账失败：${(e as Error).message}`);
       }
 
       /**
