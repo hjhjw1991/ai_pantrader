@@ -12,6 +12,7 @@
 import { loadCliEnv } from "@/lib/config";
 loadCliEnv();
 import { openDb } from "@/lib/db";
+import { runMigrations } from "@/lib/db/migrate";
 import { OUTCOME_EVENTS, readOutcomes, outcomeReport, settleSignalOutcomes } from "@/lib/signals/outcome";
 import { formatHalves, formatStat } from "@/lib/stats/clustered";
 import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
@@ -39,6 +40,9 @@ if (DEFAULT_MAX_HOLD_DAYS !== null && DEFAULT_MAX_HOLD_DAYS !== 现行.到期) {
 }
 
 if (args.includes("--settle")) {
+  // 迁移幂等、只加表：--settle 自己补跑，省得忘了单独 pnpm run migrate（daemon / 夜间 job 启动时也会跑）
+  const applied = runMigrations(db);
+  if (applied.length) console.log(`\n已补跑迁移：${applied.join("、")}`);
   const last = (db.prepare(`SELECT MAX(date) d FROM kline_daily`).get() as { d: string | null }).d;
   if (last) {
     const r = settleSignalOutcomes(db, last);
