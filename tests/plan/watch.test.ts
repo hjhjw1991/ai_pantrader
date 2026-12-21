@@ -90,3 +90,34 @@ describe("runSignalWatch", () => {
     expect(keys()).toEqual([`mood:weak:critical:${DAY}`]);
   });
 });
+
+describe("反抽别追", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("持仓急跌后单日反弹 → warn 通知 + 决策日志（带规则版本，供夜间对账）", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-21T02:30:00Z")); // 上海 10:30
+    const db = t.db;
+    db.prepare("INSERT INTO account (id, name, type) VALUES ('a', 'A', '波段')").run();
+    db.prepare(`INSERT INTO position (account_id, code, qty, cost, open_date, stop_px)
+                VALUES ('a', '000001', 100, 10, '2026-08-01', NULL)`).run();
+    const k = db.prepare(`INSERT INTO kline_daily (code, date, o, h, l, c, vol, amount, adj_factor)
+                          VALUES (?, ?, ?, ?, ?, ?, 1, 1, 1)`);
+    k.run("000001", "2026-12-17", 10, 10, 10, 10);
+    k.run("000001", "2026-12-18", 9.7, 9.7, 9.7, 9.7);
+    db.prepare(`INSERT INTO quote_snapshot (ts, code, price, pct, turnover, amplitude, bid_ask_json)
+                VALUES ('2026-12-21 10:29:00', '000001', 10.28, 6, 1, 1, '{}')`).run();
+
+    await runSignalWatch(db);
+    const n = db.prepare("SELECT kind, severity, dedupe_key FROM notification").all();
+    expect(n).toEqual([{ kind: "bounce_trap", severity: "warn", dedupe_key: "bounce_trap:2026-12-21:000001" }]);
+    const log = db.prepare("SELECT event, code, extra FROM decision_log").all() as Array<{ event: string; code: string; extra: string }>;
+    expect(log.map(r => [r.event, r.code])).toEqual([["bounce_trap", "000001"]]);
+    expect(JSON.parse(log[0].extra)).toMatchObject({ scope: "holding", ruleVersion: "2026-12-22" });
+
+    // 同日再跑：去重，不再发、不再记
+    await runSignalWatch(db);
+    expect(db.prepare("SELECT COUNT(*) n FROM notification").get()).toEqual({ n: 1 });
+    expect(db.prepare("SELECT COUNT(*) n FROM decision_log").get()).toEqual({ n: 1 });
+  });
+});

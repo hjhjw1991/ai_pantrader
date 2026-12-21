@@ -56,7 +56,7 @@ if (groups.length === 0) {
   console.log("  还没有对账数据。首次使用加 --settle 回填历史留痕；之后夜间 job 每晚自动结算。");
   diagnoseEmpty();
 }
-const NAME: Record<string, string> = { stock_reversal: "个股超跌反包", reversal: "大盘反转" };
+const NAME: Record<string, string> = { stock_reversal: "个股超跌反包（已停用）", reversal: "大盘反转", bounce_trap: "反抽别追（预期跑输）" };
 for (const g of groups) {
   console.log(`\n[${NAME[g.event] ?? g.event}] 规则 ${g.ruleVersion}${g.pending ? `（另有 ${g.pending} 条待结算）` : ""}`);
   console.log(`  T+1 绝对（从提醒价）：${formatStat(g.t1)}`);

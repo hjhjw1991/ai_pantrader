@@ -16,7 +16,7 @@ import {
   clusteredStat, excessVs, halvesStat, type ClusteredStat, type DayObs, type HalvesStat,
 } from "@/lib/stats/clustered";
 
-export const OUTCOME_EVENTS = ["stock_reversal", "reversal"] as const;
+export const OUTCOME_EVENTS = ["stock_reversal", "reversal", "bounce_trap"] as const;
 export type OutcomeEvent = typeof OUTCOME_EVENTS[number];
 export const HORIZONS = [1, 3] as const;
 /** 超过这么多交易日还结不出来，标 no_data 不再重试 */

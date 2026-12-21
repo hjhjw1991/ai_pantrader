@@ -10,13 +10,19 @@
  * 超跌画像、昨日阴线、吞没昨开、ST 排除、每日上限与实盘同一套函数 / 常量。
  */
 import { repairAdjFactorSeries } from "@/lib/factors/util";
+import * as BT from "@/lib/sentiment/bounce-trap";
 import {
   MAX_SIGNALS, OVERSOLD_BARS, OVERSOLD_MIN_SCORE, PREV_DROP_MAX,
   TODAY_REBOUND_MAX, TODAY_REBOUND_MIN, VOL_RATIO_MAX, oversoldProfile, type DayBar,
 } from "@/lib/sentiment/stock-reversal";
 
-/** 旧口径（f2b96f5 之前）：昨跌 ≤ -2%，今涨 [5, 8)，两日累计 [2, 8]，不看超跌、不看量 */
-export const LEGACY = { todayMin: 5, todayMax: 8, netMin: 2, netMax: 8 } as const;
+/**
+ * 旧口径（f2b96f5 之前）：昨跌 ≤ -2%，今涨 [5, 8)，两日累计 [2, 8]，不看超跌、不看量。
+ * 2026-12-22 起反过来用作「反抽别追」（bounce-trap.ts），两边阈值同源。
+ */
+export const LEGACY = {
+  todayMin: BT.TODAY_MIN, todayMax: BT.TODAY_MAX, netMin: BT.NET_MIN, netMax: BT.NET_MAX,
+} as const;
 
 export interface RawBar { date: string; o: number; h: number; l: number; c: number; vol: number | null; f: number }
 

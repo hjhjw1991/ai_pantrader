@@ -7,7 +7,7 @@ import { latestQuotes, watchpool } from "@/lib/ui/queries";
 import { triggerDistance } from "@/lib/ui/derive";
 import { intradayMood } from "@/lib/sentiment/intraday";
 import { detectCrossDayReversal, readReversalContext, RULE_VERSION as REVERSAL_RULE } from "@/lib/sentiment/reversal";
-import { readStockReversals, RULE_VERSION as STOCK_REVERSAL_RULE } from "@/lib/sentiment/stock-reversal";
+import { readBounceTraps, RULE_VERSION as BOUNCE_TRAP_RULE } from "@/lib/sentiment/bounce-trap";
 import { diffAndNotify, diffHardLines, pushNotification } from "@/lib/ui/notify";
 import { buildDecisionEntry, logDecision } from "@/lib/ui/decision-log";
 import { syncIntradayWatch, type IntradayWatchSync } from "@/lib/data/intraday-watch";
@@ -49,9 +49,11 @@ export async function runSignalWatch(
   const moodNotified = moodNotify(db);
   const triggerNotified = watchTriggerNotify(db);
   const reversalNotified = reversalNotify(db);
-  const stockReversalNotified = stockReversalNotify(db);
+  // 个股超跌反包买入提醒 2026-12-22 停用：全市场重放超额 -0.18%（t -0.88），没有选股能力。
+  // 判定代码留在 lib/sentiment/stock-reversal.ts，供 reversal:replay 复核。
+  const bounceTrapNotified = bounceTrapNotify(db);
   return {
-    notified: notified + moodNotified + reversalNotified + stockReversalNotified + triggerNotified,
+    notified: notified + moodNotified + reversalNotified + bounceTrapNotified + triggerNotified,
     ...(reason !== undefined ? { reason } : {}),
     ...(watch !== undefined ? { watch } : {}),
   };
@@ -88,29 +90,26 @@ function reversalNotify(db: Db): number {
 }
 
 /**
- * 个股超跌反包：先真超跌（昨跌 ≤-2% 阴线 + 五项超跌特征中三项，排除 ST），
- * 再真反包（盘中越过昨日开盘价、涨幅 3%~8%、量能 <1.3× 昨日）。口径与回测见 stock-reversal.ts。
- *
- * 候选池三路都是动量型，天然排除"昨天大跌的票"——超声电子 11-30 跌 2.3%、
- * 12-01 涨停 9.98% 系统毫无反应，补这条独立信号。
- * 一律 info（只进铃铛，不弹窗不推飞书）。每条都记决策日志，方便回看"系统当时看到了什么"。失败不上抛。
+ * 反抽别追：持仓 / 自选股昨天急跌、今天单日大反弹 5%~8%。口径与回测见 bounce-trap.ts。
+ * 持仓 warn（可趁反弹减仓），只在自选 info（别追）。每票每天一条，每条都记决策日志
+ * （signal_outcome 夜间对账，看实盘是否延续回测里的跑输）。失败不上抛。
  */
-function stockReversalNotify(db: Db): number {
+function bounceTrapNotify(db: Db): number {
   try {
-    const signals = readStockReversals(db, shanghaiTs());
+    const ts = shanghaiTs();
     let n = 0;
-    for (const s of signals) {
+    for (const s of readBounceTraps(db, ts.slice(0, 10))) {
       const sent = pushNotification(db, {
-        kind: s.kind, severity: s.level,
+        kind: "bounce_trap", severity: s.level,
         title: s.title, body: s.body, dedupeKey: s.dedupeKey,
       });
+      if (!sent) continue;
+      n++;
       logDecision(db, buildDecisionEntry({
-        ts: shanghaiTs(), event: "stock_reversal",
-        code: s.code, name: s.name, detail: `${s.title}｜${s.body}`,
-        severity: s.level, notified: sent, dedupeKey: s.dedupeKey,
-        extra: { strength: s.strength, netPct: s.netPct, score: s.score, volRatio: s.volRatio, ruleVersion: STOCK_REVERSAL_RULE },
+        ts, event: "bounce_trap", code: s.code, name: s.name ?? undefined,
+        detail: `${s.title}｜${s.body}`, severity: s.level, notified: true, dedupeKey: s.dedupeKey,
+        extra: { scope: s.scope, prevPct: s.prevPct, pct: s.pct, ruleVersion: BOUNCE_TRAP_RULE },
       }));
-      if (sent) n++;
     }
     return n;
   } catch {
