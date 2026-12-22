@@ -17,6 +17,7 @@ import type { Db } from "@/lib/db";
 import { shanghaiTs } from "@/lib/data/clock";
 import { runSignalReport } from "@/lib/research/signal-report";
 import { runBounceFilter } from "@/lib/research/bounce-filter";
+import { runEdgeAttribution } from "@/lib/research/edge-attribution";
 
 /** 报告分几档：一天里每档最多写一次 */
 export type ReportSlot = "pre" | "post" | "night";
@@ -90,6 +91,7 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
   section(lines, "今日提醒清单（决策日志）", out => todaysAlerts(db, day, out));
   section(lines, "提醒对账 + 生效参数（signal:report --settle）", out => runSignalReport(db, out, { settle: true }));
   section(lines, "反抽别追 × 影子盘推荐（bounce:filter）", out => runBounceFilter(db, out));
+  section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   return lines.join("\n") + "\n";
 }
 

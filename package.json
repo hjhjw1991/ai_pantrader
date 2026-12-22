@@ -64,7 +64,8 @@
     "deploy:time-exit": "tsx scripts/deploy_time_exit.ts",
     "signal:report": "tsx scripts/signal_report.ts",
     "reversal:replay": "tsx scripts/reversal_replay.ts",
-    "bounce:filter": "tsx scripts/bounce_filter.ts"
+    "bounce:filter": "tsx scripts/bounce_filter.ts",
+    "edge:attr": "tsx scripts/edge_attribution.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",
