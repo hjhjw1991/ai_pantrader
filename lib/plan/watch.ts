@@ -175,6 +175,15 @@ function cardNotify(db: Db): { notified: number; reason?: string; watch?: Intrad
 }
 
 /** 通知表里是否已经有这个去重键 */
+/** 决策日志里这件事是否已经记过（去重键自带日期，所以等于"今天记过"） */
+function decisionLogged(db: Db, dedupeKey: string): boolean {
+  try {
+    return db.prepare("SELECT 1 FROM decision_log WHERE dedupe_key = ? LIMIT 1").get(dedupeKey) !== undefined;
+  } catch {
+    return false;    // 表还没迁移：照旧记（logDecision 自己也会吞错）
+  }
+}
+
 function alreadyNotified(db: Db, dedupeKey: string): boolean {
   return db.prepare(`SELECT 1 FROM notification WHERE dedupe_key = ? LIMIT 1`).get(dedupeKey) !== undefined;
 }
@@ -195,16 +204,22 @@ function moodNotify(db: Db): number {
       const isInfo = s.level === "info";
       const superseded = !isInfo && s.supersededBy !== undefined
         && alreadyNotified(db, s.supersededBy);
+      let sent = false;
       if (!isInfo && !superseded) {
-        if (pushNotification(db, {
+        sent = pushNotification(db, {
           kind: `mood_${s.kind}`, severity: s.level,
           title: s.title, body: s.body, dedupeKey: s.dedupeKey,
-        })) moodNotified++;
+        });
+        if (sent) moodNotified++;
       }
+      // 信号每 5 分钟一轮都会重新判出来（"持续走弱"可以从上午挂到收盘），
+      // 去重键按天，手机只响一次 —— 日志也只记第一次，否则一天几十条「已通知」看着像推了几十次
+      if (decisionLogged(db, s.dedupeKey)) continue;
+      const how = isInfo ? "info 不弹窗" : superseded ? "已被更重信号覆盖" : sent ? "已通知" : "今天已通知过，不重复推";
       logDecision(db, buildDecisionEntry({
         ts: shanghaiTs(), event: `mood_${s.kind}`,
-        detail: `${s.title}｜${s.body}｜${isInfo ? "info 不弹窗" : superseded ? "已被更重信号覆盖" : "已通知"}`,
-        severity: s.level, notified: !isInfo && !superseded, dedupeKey: s.dedupeKey,
+        detail: `${s.title}｜${s.body}｜${how}`,
+        severity: s.level, notified: sent, dedupeKey: s.dedupeKey,
       }));
     }
   } catch {

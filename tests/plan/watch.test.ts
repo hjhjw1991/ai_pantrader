@@ -89,6 +89,34 @@ describe("runSignalWatch", () => {
     expect((await runSignalWatch(t.db)).notified).toBe(0);
     expect(keys()).toEqual([`mood:weak:critical:${DAY}`]);
   });
+
+  /**
+   * 回归（2026-12-22 生产报告）：「持续走弱」去重键按天，手机只响一次，
+   * 但每 5 分钟一轮都往决策日志写一条「已通知」，一天 30 条，看着像推了 30 次。
+   */
+  it("同一件事当天只记一条决策日志，且「已通知」只在真推出去时才写", async () => {
+    const logs = () => t.db.prepare(
+      "SELECT event, notified, detail FROM decision_log WHERE event LIKE 'mood_%' ORDER BY id",
+    ).all() as Array<{ event: string; notified: number; detail: string }>;
+
+    state.signals = [weak("warn")];
+    for (let i = 0; i < 3; i++) await runSignalWatch(t.db);
+    expect(logs()).toHaveLength(1);
+    expect(logs()[0].notified).toBe(1);
+
+    // 通知表里已经有了（比如重启前推过），日志第一次记也不能说「已通知」
+    t.db.prepare("DELETE FROM decision_log").run();
+    await runSignalWatch(t.db);
+    expect(logs()).toHaveLength(1);
+    expect(logs()[0].notified).toBe(0);
+    expect(logs()[0].detail).toMatch(/｜今天已通知过，不重复推$/);
+
+    // info 级同样只记一条
+    t.db.prepare("DELETE FROM decision_log").run();
+    state.signals = [{ kind: "overheat", level: "info", title: "过热", body: "", dedupeKey: `hot:${DAY}` }];
+    for (let i = 0; i < 3; i++) await runSignalWatch(t.db);
+    expect(logs()).toHaveLength(1);
+  });
 });
 
 describe("反抽别追", () => {
