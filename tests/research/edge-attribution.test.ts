@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTempDb, type TempDb } from "../pit/helpers";
 import {
-  ENTRY_EXIT_OFFSET, baseFeatures, bucketOf, entryCompare, runEdgeAttribution, verdictOf, type Bar,
+  ENTRY_EXIT_OFFSET, baseFeatures, bucketOf, captureSplit, entryCompare, runEdgeAttribution, verdictOf, type Bar,
 } from "@/lib/research/edge-attribution";
 import { halvesStat, type DayObs } from "@/lib/stats/clustered";
 
@@ -62,6 +62,27 @@ describe("entryCompare", () => {
   });
 });
 
+describe("captureSplit", () => {
+  const at = (n: number) => (k: number) => (k < n ? k : undefined);
+  it("隔夜跳空 = T+1 开盘 / 基准日收盘；之后 = T+k 收盘 / T+1 开盘", () => {
+    const bars = [bar("d0", 10), bar("d1", 11.5, { o: 11, h: 11.6, l: 10.9 }), bar("d2", 12), bar("d3", 13.2)];
+    const r = captureSplit(bars, 0, at(4))!;
+    expect(r.gap).toBeCloseTo(10, 9);
+    expect(r.o2c[0]).toBeCloseTo((11.5 / 11 - 1) * 100, 9);
+    expect(r.o2c[1]).toBeCloseTo(20, 9);
+    expect(r.oneWordUp).toBe(false);
+  });
+  it("T+1 全天一个价且收涨 = 一字涨停；一字跌停不算", () => {
+    expect(captureSplit([bar("d0", 10), bar("d1", 11)], 0, at(2))!.oneWordUp).toBe(true);
+    expect(captureSplit([bar("d0", 10), bar("d1", 9)], 0, at(2))!.oneWordUp).toBe(false);
+  });
+  it("没有 T+1：null；没有 T+3：那一格 null", () => {
+    expect(captureSplit([bar("d0", 10)], 0, at(1))).toBeNull();
+    const r = captureSplit([bar("d0", 10), bar("d1", 11, { h: 11.2 })], 0, at(2))!;
+    expect(r.o2c).toEqual([0, null]);
+  });
+});
+
 describe("bucketOf / verdictOf", () => {
   it("左闭右开分桶，null 不入桶", () => {
     const L = ["<0", "0~5", "≥5"];
@@ -115,6 +136,44 @@ describe("runEdgeAttribution", () => {
     const t3 = text.split("[T+3]")[1];
     // 1.01^3−1 = 3.03%；市场等权含 000001 自己（11 只里 1 只涨）≈ 0.28% → 超额 ≈ 2.75%
     expect(t3).toMatch(/全段 n=25 笔\/25 天\s+日均 \+2\.75%/);
+
+    // ④：开盘 = 前收，隔夜跳空超额 0；开盘买 → T+1 收盘 1% − 市场 1/11% − 成本 0.15% ≈ +0.76%
+    const cap = text.split("④ 优势吃不吃得到")[1];
+    expect(cap).toContain("[全部] 25 条，T+1 一字涨停买不进 0 条");
+    expect(cap).toMatch(/隔夜跳空超额：\s+全段 n=25 笔\/25 天\s+日均 \+0\.00%/);
+    expect(cap.split("开盘买 → T+1 收盘")[1]).toMatch(/日均 \+0\.76%/);
+    expect(cap).toContain("[基准日没涨停] 25 条");
+    expect(cap).not.toContain("[基准日涨停（≥9.5%）]");
+  });
+
+  it("④：隔夜跳空减市场；一字涨停计数且不进开盘买", () => {
+    t = makeTempDb();
+    const db = t.db;
+    const days = Array.from({ length: 40 }, (_, i) => new Date(Date.UTC(2026, 0, 5) + i * 86400000).toISOString().slice(0, 10));
+    const ins = db.prepare(`INSERT INTO kline_daily (code, date, o, h, l, c, vol, adj_factor) VALUES (?, ?, ?, ?, ?, ?, ?, 1.0)`);
+    for (let k = 0; k < 10; k++) days.forEach(d => ins.run(`6000${String(k).padStart(2, "0")}`, d, 10, 10.1, 9.9, 10, 1000));
+    // 000002：每天高开 5%、盘中不动（不是一字）；000003：每天一字涨停
+    let a = 10, b = 10;
+    days.forEach(d => {
+      a *= 1.05; ins.run("000002", d, a, a * 1.001, a * 0.999, a, 1000);
+      b *= 1.1; ins.run("000003", d, b, b, b, b, 1000);
+    });
+    const pred = db.prepare(
+      `INSERT INTO shadow_pred (id, variant_id, source, base_date, decided_on, code, account, trigger_px,
+         size, gear, strategy_id, slot_lock, created_at)
+       VALUES (?, 'baseline', 'replay', ?, ?, ?, 'x', 1, 0.1, '中性', 's', '{}', ?)`
+    );
+    for (let i = 10; i < 30; i++) for (const c of ["000002", "000003"]) pred.run(`${c}-${i}`, days[i], days[i], c, days[i]);
+    const lines: string[] = [];
+    runEdgeAttribution(db, l => lines.push(l));
+    const cap = lines.join("\n").split("④ 优势吃不吃得到")[1];
+    expect(cap).toContain("[全部] 40 条，T+1 一字涨停买不进 20 条（50%");
+    // 市场隔夜跳空 = (5 + 10) / 12 = 1.25% → 000002 超额 3.75%
+    const notLu = cap.split("[基准日没涨停]")[1];
+    expect(notLu).toMatch(/隔夜跳空超额：\s+全段 n=20 笔\/20 天\s+日均 \+3\.75%/);
+    // 开盘买 → T+3：000002 = 1.05²−1 = 10.25%，市场 (10.25 + 21) / 12 ≈ 2.60%，扣 0.15% → +7.50%；000003 买不进不算
+    const all = cap.split("[全部]")[1].split("[基准日涨停")[0];
+    expect(all.split("开盘买 → T+3 收盘")[1]).toMatch(/全段 n=20 笔\/20 天\s+日均 \+7\.50%/);
   });
 
   it("没有影子盘推荐时只给一句话", () => {

@@ -124,6 +124,31 @@ interface Sample {
   entry: { open: number; trigger: number; filled: boolean } | null;
   /** 触发价相对基准日收盘 %（负 = 回落才买） */
   discount: number | null;
+  /** ④ 拆解：隔夜跳空超额、T+1 开盘买到 T+k 收盘的超额（按 CAPTURE_K 下标）；T+1 一字涨停 = 买不进 */
+  gapExc: number | null;
+  o2cExc: Array<number | null>;
+  oneWordUp: boolean;
+}
+
+/** ④ 看开盘买入后持有到 T+1 / T+3 收盘 */
+export const CAPTURE_K = [1, 3] as const;
+
+/**
+ * ④ 的原始收益拆解（未减市场）：基准日收盘 → T+1 开盘（隔夜跳空），T+1 开盘 → T+k 收盘。
+ * 一字涨停（T+1 全天一个价、收涨）买不进，单独标出来 —— 那部分超额是看得见吃不到的。
+ */
+export function captureSplit(bars: readonly Bar[], i: number, at: (k: number) => number | undefined):
+  { gap: number; o2c: Array<number | null>; oneWordUp: boolean } | null {
+  const j1 = at(1);
+  if (j1 === undefined || !(bars[i].c > 0) || !(bars[j1].o > 0)) return null;
+  const b1 = bars[j1];
+  const gap = (b1.o / bars[i].c - 1) * 100;
+  const oneWordUp = b1.h === b1.l && b1.c > bars[i].c;
+  const o2c = CAPTURE_K.map(k => {
+    const j = at(k);
+    return j === undefined || !(bars[j].c > 0) ? null : (bars[j].c / b1.o - 1) * 100;
+  });
+  return { gap, o2c, oneWordUp };
 }
 
 function hasTable(db: Db, name: string): boolean {
@@ -169,6 +194,10 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
   // 全市场等权前向收益：逐只读日线时顺手累加（口径同 reversal:replay / marketReturn）
   const mSum = FWD.map(() => new Float64Array(days.length));
   const mCnt = FWD.map(() => new Uint32Array(days.length));
+  // ④ 的市场基准：同一天的隔夜跳空、T+1 开盘 → T+k 收盘（等权）
+  const gSum = new Float64Array(days.length), gCnt = new Uint32Array(days.length);
+  const oSum = CAPTURE_K.map(() => new Float64Array(days.length));
+  const oCnt = CAPTURE_K.map(() => new Uint32Array(days.length));
   const codes = (db.prepare(`SELECT DISTINCT code FROM kline_daily`).all() as Array<{ code: string }>).map(r => r.code);
   const read = db.prepare(
     `SELECT date, o, h, l, c, vol, COALESCE(adj_factor, 1.0) f FROM kline_daily
@@ -177,7 +206,7 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
   );
 
   /** 先存原始收益，等市场基准累加完再减 */
-  const pending: Array<{ s: Sample; raw: Array<number | null> }> = [];
+  const pending: Array<{ s: Sample; raw: Array<number | null>; cap: ReturnType<typeof captureSplit> }> = [];
   for (const code of codes) {
     const raw = read.all(code) as RawBar[];
     const bars = adjustBars(raw) as Bar[];
@@ -193,6 +222,13 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
         if (!Number.isFinite(x) || Math.abs(x) > OUTLIER_PCT) return;
         mSum[hi][di] += x; mCnt[hi][di]++;
       });
+      const cs = captureSplit(bars, i, k => { const dk = days[di + k]; return dk === undefined ? undefined : pos.get(dk); });
+      if (cs !== null) {
+        if (Number.isFinite(cs.gap) && Math.abs(cs.gap) <= OUTLIER_PCT) { gSum[di] += cs.gap; gCnt[di]++; }
+        cs.o2c.forEach((x, ki) => {
+          if (x !== null && Number.isFinite(x) && Math.abs(x) <= OUTLIER_PCT) { oSum[ki][di] += x; oCnt[ki][di]++; }
+        });
+      }
     }
     const mine = byCode.get(code);
     if (!mine) continue;
@@ -214,18 +250,26 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
           row, feat: baseFeatures(bars, i), exc: [],
           entry: trigAdj === null ? null : entryCompare(bars, i, trigAdj, type, COST),
           discount: trigAdj === null ? null : (trigAdj / bars[i].c - 1) * 100,
+          gapExc: null, o2cExc: [], oneWordUp: false,
         },
         raw: rawFwd,
+        cap: captureSplit(bars, i, k => { const dk = days[di + k]; return dk === undefined ? undefined : pos.get(dk); }),
       });
     }
   }
 
-  const samples: Sample[] = pending.map(({ s, raw }) => {
+  const samples: Sample[] = pending.map(({ s, raw, cap }) => {
     const di = dayIdx.get(s.row.base_date)!;
     s.exc = raw.map((r, hi) => {
       if (r === null || Math.abs(r) > OUTLIER_PCT || mCnt[hi][di] === 0) return null;
       return r - mSum[hi][di] / mCnt[hi][di];
     });
+    if (cap !== null) {
+      s.oneWordUp = cap.oneWordUp;
+      s.gapExc = Math.abs(cap.gap) > OUTLIER_PCT || gCnt[di] === 0 ? null : cap.gap - gSum[di] / gCnt[di];
+      s.o2cExc = cap.o2c.map((x, ki) =>
+        x === null || Math.abs(x) > OUTLIER_PCT || oCnt[ki][di] === 0 ? null : x - oSum[ki][di] / oCnt[ki][di]);
+    }
     return s;
   });
 
@@ -318,9 +362,37 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
   const VR = ["<0.8", "0.8~1.5", "1.5~2.5", "2.5~4", "≥4"];
   dim("量比（基准日量 / 前 5 日均量）", uniq, s => bucketOf(s.feat.volRatio, [0.8, 1.5, 2.5, 4], VR), VR);
 
+  // ④ 优势吃不吃得到
+  out(`\n④ 优势吃不吃得到：把 ① 拆成「隔夜跳空」（基准日收盘 → T+1 开盘，收盘前没法知道信号就吃不到）`
+    + `和「T+1 开盘买入之后」（T+1 开盘 → T+k 收盘，扣 ${COST}%），都减同窗口全市场等权`);
+  const groups: Array<[string, (s: Sample) => boolean]> = [
+    ["全部", () => true],
+    ["基准日涨停（≥9.5%）", s => s.feat.pct !== null && s.feat.pct >= 9.5],
+    ["基准日没涨停", s => s.feat.pct !== null && s.feat.pct < 9.5],
+  ];
+  for (const [label, pick] of groups) {
+    const rows = uniq.filter(pick);
+    const withCap = rows.filter(s => s.gapExc !== null);
+    if (withCap.length === 0) continue;
+    const ow = withCap.filter(s => s.oneWordUp).length;
+    out(`  [${label}] ${withCap.length} 条，T+1 一字涨停买不进 ${ow} 条（${((ow / withCap.length) * 100).toFixed(0)}%，下面开盘买的两行已剔除）`);
+    const gap: DayObs[] = withCap.map(s => ({ day: s.row.base_date, ret: s.gapExc! }));
+    out(`    隔夜跳空超额：      ${formatHalves(halvesStat(gap)).split("\n")[0]}`);
+    CAPTURE_K.forEach((k, ki) => {
+      const obs: DayObs[] = [];
+      for (const s of withCap) {
+        const x = s.o2cExc[ki];
+        if (!s.oneWordUp && x !== null && x !== undefined) obs.push({ day: s.row.base_date, ret: x - COST });
+      }
+      out(`    开盘买 → T+${k} 收盘：\n      ${formatHalves(halvesStat(obs)).replace(/\n/g, "\n      ")}`);
+    });
+  }
+
   out(
     "\n判读：①全为负或零 = 选股本身没有优势，调参数救不回来；②为正 = 等回落比追更好，反之考虑改入场。" +
     "③里「强」的负桶可以直接剔除、正桶可以加权；只有「可信」的先观察，下一份报告还在再动。" +
-    "回放样本是用现行规则补跑历史，参数可能就是在这段历史上调出来的，实盘桶更可信。"
+    "回放样本是用现行规则补跑历史，参数可能就是在这段历史上调出来的，实盘桶更可信。" +
+    "④里「开盘买」为负而「隔夜跳空」为正 = ① 的优势主要在隔夜就兑现了，按现在的次日入场吃不到；" +
+    "要么改成基准日尾盘买，要么只留开盘买之后仍为正的那一组。"
   );
 }

@@ -97,9 +97,11 @@ export default function PickView({ run }: { run?: string | string[] }) {
       <Panel title="选股" hint="趋势票池 + 由股反推板块（据抖音「背个竹筐」复盘法编码）">
         <div className="flex flex-col gap-2">
           <PickRunButton asOfHint={latestDay} />
-          <p className="text-[11px] text-warn">
-            这套方法还在历史验证中（每天的研究报告「趋势票池」一节）：没过显著性检验之前，结果只当观察名单，不当买入理由。
-            买点照旧要等次日盘中舒服的位置，没有就不做。
+          {/* 2026-12-23 研究报告的结论；之后若有一层转正且过检验，再改这段 */}
+          <p className="text-[11px] text-danger">
+            历史重放（2022 起全市场，每天的研究报告「趋势票池」一节）：这套方法选出的票整体<b>跑输大盘</b> ——
+            备胎 T+10 超额 −1.2%（t −9），加上共振与连续入选后好一些但仍不为正。
+            在研究报告里某一层转正并通过检验之前，这里的结果只能当「看看市场在走什么」的参考，<b>不要当买入理由</b>。
           </p>
         </div>
       </Panel>
