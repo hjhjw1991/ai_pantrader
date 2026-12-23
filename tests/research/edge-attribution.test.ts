@@ -174,6 +174,33 @@ describe("runEdgeAttribution", () => {
     // 开盘买 → T+3：000002 = 1.05²−1 = 10.25%，市场 (10.25 + 21) / 12 ≈ 2.60%，扣 0.15% → +7.50%；000003 买不进不算
     const all = cap.split("[全部]")[1].split("[基准日涨停")[0];
     expect(all.split("开盘买 → T+3 收盘")[1]).toMatch(/全段 n=20 笔\/20 天\s+日均 \+7\.50%/);
+
+    // ⑤：分桶量开盘买之后的超额。000002 基准日涨 5% 落 3~7% 桶 = +7.50%；000003 全是一字，涨停桶空
+    const five = lines.join("\n").split("⑤ 哪一类推荐开盘买进去还能赚")[1].split("判读：")[0];
+    expect(five).toMatch(/3~7%\s+n=\s+20 \/\s+20天\s+超额\s+\+7\.50%/);
+    expect(five).not.toContain("≥9.5%(涨停)");
+    // 同一份 ③ 用的是收盘 → 收盘：两只票都在
+    const three = lines.join("\n").split("③ 哪一类推荐好")[1].split("④ 优势吃不吃得到")[0];
+    expect(three).toContain("≥9.5%(涨停)");
+  });
+
+  it("推荐区间取最早 / 最晚基准日，不取按代码读出来的首尾", () => {
+    t = makeTempDb();
+    const db = t.db;
+    const days = Array.from({ length: 40 }, (_, i) => new Date(Date.UTC(2026, 0, 5) + i * 86400000).toISOString().slice(0, 10));
+    const ins = db.prepare(`INSERT INTO kline_daily (code, date, o, h, l, c, vol, adj_factor) VALUES (?, ?, ?, ?, ?, ?, ?, 1.0)`);
+    for (const c of ["000001", "000002", "600000"]) days.forEach(d => ins.run(c, d, 10, 10.1, 9.9, 10, 1000));
+    const pred = db.prepare(
+      `INSERT INTO shadow_pred (id, variant_id, source, base_date, decided_on, code, account, trigger_px,
+         size, gear, strategy_id, slot_lock, created_at)
+       VALUES (?, 'baseline', 'replay', ?, ?, ?, 'x', 1, 0.1, '中性', 's', '{}', ?)`
+    );
+    // 先读到的 000001 推荐在后面，后读到的 000002 推荐在前面
+    for (let i = 20; i < 30; i++) pred.run(`a${i}`, days[i], days[i], "000001", days[i]);
+    for (let i = 5; i < 10; i++) pred.run(`b${i}`, days[i], days[i], "000002", days[i]);
+    const lines: string[] = [];
+    runEdgeAttribution(db, l => lines.push(l));
+    expect(lines.join("\n")).toContain(`15 条，${days[5]} ~ ${days[29]}`);
   });
 
   it("没有影子盘推荐时只给一句话", () => {

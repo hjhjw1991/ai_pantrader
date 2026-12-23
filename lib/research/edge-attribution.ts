@@ -281,7 +281,9 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
     seen.add(k); return true;
   });
 
-  const span = `${uniq[0]?.row.base_date ?? "—"} ~ ${uniq[uniq.length - 1]?.row.base_date ?? "—"}`;
+  // uniq 是按代码逐只读日线攒出来的，不按日期排：首尾要取最小/最大，不能取第一条/最后一条
+  const baseDays = uniq.map(s => s.row.base_date).sort();
+  const span = `${baseDays[0] ?? "—"} ~ ${baseDays[baseDays.length - 1] ?? "—"}`;
   out(`── 选股环节归因 ──`);
   out(`  影子盘 ${preds.length} 条 → 有行情的 ${samples.length} 条 → 去重 (基准日, 代码) ${uniq.length} 条，${span}。成本 ${COST}%（只扣在②）`);
 
@@ -317,10 +319,12 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
       ? db.prepare(`SELECT id, name FROM shadow_variant`).all() as Array<{ id: string; name: string }>
       : []).map(v => [v.id, v.name])
   );
+  /** 分桶的取值：默认 ③ 的「基准日收盘 → T+k」超额；⑤ 换成开盘买之后的超额 */
+  let val: (s: Sample) => number | null = s => s.exc[hi];
   function dim(title: string, rows: readonly Sample[], key: (s: Sample) => string | null, order?: readonly string[]): void {
     const groups = new Map<string, DayObs[]>();
     for (const s of rows) {
-      const k = key(s), x = s.exc[hi];
+      const k = key(s), x = val(s);
       if (k === null || x === null) continue;
       const g = groups.get(k) ?? [];
       g.push({ day: s.row.base_date, ret: x }); groups.set(k, g);
@@ -336,31 +340,34 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
   }
 
   out(`\n③ 哪一类推荐好、哪一类差：T+${ATTR_K} 超额按维度分桶（每桶 ≥20 条才算；「强」= |t|≥3 且两段同号，才值得改选股）`);
-  // 变体不去重：每个变体是一套独立的组合
-  dim("影子盘变体（不去重）", samples, s => variantNames.get(s.row.variant_id) ?? s.row.variant_id);
-  dim("样本来源", uniq, s => (s.row.source === "live" ? "实盘" : s.row.source === "replay" ? "回放" : s.row.source));
-  dim("档位", uniq, s => s.row.gear);
-  dim("情绪阶段", uniq, s => s.row.stage ?? "未判");
-  dim("入场类型", uniq, s => s.row.entry_type ?? "低吸");
+  function allDims(): void {
+    // 变体不去重：每个变体是一套独立的组合
+    dim("影子盘变体（不去重）", samples, s => variantNames.get(s.row.variant_id) ?? s.row.variant_id);
+    dim("样本来源", uniq, s => (s.row.source === "live" ? "实盘" : s.row.source === "replay" ? "回放" : s.row.source));
+    dim("档位", uniq, s => s.row.gear);
+    dim("情绪阶段", uniq, s => s.row.stage ?? "未判");
+    dim("入场类型", uniq, s => s.row.entry_type ?? "低吸");
 
-  const scores = uniq.map(s => s.row.score).filter((x): x is number => x !== null && Number.isFinite(x)).sort((a, b) => a - b);
-  if (scores.length >= 100) {
-    const q = [0.2, 0.4, 0.6, 0.8].map(p => scores[Math.floor(scores.length * p)]);
-    const L = ["Q1 最低", "Q2", "Q3", "Q4", "Q5 最高"];
-    dim(`评分五分位（切点 ${q.map(x => x.toFixed(2)).join(" / ")}）`, uniq, s => bucketOf(s.row.score, q, L), L);
+    const scores = uniq.map(s => s.row.score).filter((x): x is number => x !== null && Number.isFinite(x)).sort((a, b) => a - b);
+    if (scores.length >= 100) {
+      const q = [0.2, 0.4, 0.6, 0.8].map(p => scores[Math.floor(scores.length * p)]);
+      const L = ["Q1 最低", "Q2", "Q3", "Q4", "Q5 最高"];
+      dim(`评分五分位（切点 ${q.map(x => x.toFixed(2)).join(" / ")}）`, uniq, s => bucketOf(s.row.score, q, L), L);
+    }
+    const RR = ["<1.5", "1.5~2", "2~3", "≥3"];
+    dim("风险收益比", uniq, s => bucketOf(s.row.rr_ratio, [1.5, 2, 3], RR), RR);
+    const DISC = ["<-5%", "-5~-3%", "-3~-1%", "-1~+1%", "≥+1%"];
+    dim("触发价相对基准日收盘", uniq, s => bucketOf(s.discount, [-5, -3, -1, 1], DISC), DISC);
+    const PCT = ["<-3%", "-3~0%", "0~3%", "3~7%", "7~9.5%", "≥9.5%(涨停)"];
+    dim("基准日涨幅", uniq, s => bucketOf(s.feat.pct, [-3, 0, 3, 7, 9.5], PCT), PCT);
+    const R5 = ["<-5%", "-5~0%", "0~5%", "5~15%", "15~30%", "≥30%"];
+    dim("基准日前 5 日涨幅", uniq, s => bucketOf(s.feat.ret5, [-5, 0, 5, 15, 30], R5), R5);
+    const D20 = ["<-15%", "-15~-8%", "-8~-3%", "-3~0%(近高点)"];
+    dim("收盘距 20 日最高", uniq, s => bucketOf(s.feat.dist20, [-15, -8, -3], D20), D20);
+    const VR = ["<0.8", "0.8~1.5", "1.5~2.5", "2.5~4", "≥4"];
+    dim("量比（基准日量 / 前 5 日均量）", uniq, s => bucketOf(s.feat.volRatio, [0.8, 1.5, 2.5, 4], VR), VR);
   }
-  const RR = ["<1.5", "1.5~2", "2~3", "≥3"];
-  dim("风险收益比", uniq, s => bucketOf(s.row.rr_ratio, [1.5, 2, 3], RR), RR);
-  const DISC = ["<-5%", "-5~-3%", "-3~-1%", "-1~+1%", "≥+1%"];
-  dim("触发价相对基准日收盘", uniq, s => bucketOf(s.discount, [-5, -3, -1, 1], DISC), DISC);
-  const PCT = ["<-3%", "-3~0%", "0~3%", "3~7%", "7~9.5%", "≥9.5%(涨停)"];
-  dim("基准日涨幅", uniq, s => bucketOf(s.feat.pct, [-3, 0, 3, 7, 9.5], PCT), PCT);
-  const R5 = ["<-5%", "-5~0%", "0~5%", "5~15%", "15~30%", "≥30%"];
-  dim("基准日前 5 日涨幅", uniq, s => bucketOf(s.feat.ret5, [-5, 0, 5, 15, 30], R5), R5);
-  const D20 = ["<-15%", "-15~-8%", "-8~-3%", "-3~0%(近高点)"];
-  dim("收盘距 20 日最高", uniq, s => bucketOf(s.feat.dist20, [-15, -8, -3], D20), D20);
-  const VR = ["<0.8", "0.8~1.5", "1.5~2.5", "2.5~4", "≥4"];
-  dim("量比（基准日量 / 前 5 日均量）", uniq, s => bucketOf(s.feat.volRatio, [0.8, 1.5, 2.5, 4], VR), VR);
+  allDims();
 
   // ④ 优势吃不吃得到
   out(`\n④ 优势吃不吃得到：把 ① 拆成「隔夜跳空」（基准日收盘 → T+1 开盘，收盘前没法知道信号就吃不到）`
@@ -388,11 +395,26 @@ export function runEdgeAttribution(db: Db, out: (line: string) => void, opts: { 
     });
   }
 
+  // ⑤ 同 ③ 的分桶，但量的是「T+1 开盘买 → T+3 收盘」扣成本后的超额（一字买不进的剔除）。
+  // ④ 显示 ① 的优势几乎全在隔夜跳空里：③ 的「强」桶可能也只是隔夜强，开盘买进去照样亏。
+  // 只有这里为正、且两段同号的桶，才是按现在的次日入场真能拿到钱的推荐。
+  const k3 = CAPTURE_K.indexOf(ATTR_K);
+  if (k3 >= 0) {
+    val = s => {
+      const x = s.o2cExc[k3];
+      return s.oneWordUp || x === null || x === undefined ? null : x - COST;
+    };
+    out(`\n⑤ 哪一类推荐开盘买进去还能赚：同 ③ 的分桶，量「T+1 开盘买 → T+${ATTR_K} 收盘」超额（扣 ${COST}%，一字涨停剔除）`);
+    allDims();
+  }
+
   out(
     "\n判读：①全为负或零 = 选股本身没有优势，调参数救不回来；②为正 = 等回落比追更好，反之考虑改入场。" +
     "③里「强」的负桶可以直接剔除、正桶可以加权；只有「可信」的先观察，下一份报告还在再动。" +
     "回放样本是用现行规则补跑历史，参数可能就是在这段历史上调出来的，实盘桶更可信。" +
     "④里「开盘买」为负而「隔夜跳空」为正 = ① 的优势主要在隔夜就兑现了，按现在的次日入场吃不到；" +
-    "要么改成基准日尾盘买，要么只留开盘买之后仍为正的那一组。"
+    "要么改成基准日尾盘买，要么只留开盘买之后仍为正的那一组。" +
+    "注意：基准日涨停的票收盘多半封死在涨停价，尾盘挂单要排队，能成交的往往是开板走弱的那些，隔夜跳空很难真拿到。" +
+    "⑤ 里「强」且为正的桶才是次日开盘买也能赚的推荐；⑤ 全无正桶 = 现行推荐按次日入场没有可交易的优势。"
   );
 }
