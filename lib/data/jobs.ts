@@ -20,6 +20,7 @@ import { collectReductionPlans } from "@/lib/data/collectors/reduction-plan";
 import { collectMargin } from "@/lib/data/collectors/margin";
 import { collectMutual } from "@/lib/data/collectors/mutual";
 import { collectHolderChanges } from "@/lib/data/collectors/holder-change";
+import { collectRiskEvents } from "@/lib/data/collectors/risk-event";
 import { collectAdjustFactors } from "@/lib/data/collectors/adjust-factor";
 import { watchPool } from "@/lib/data/watch-pool";
 import type { IntradayWatchSync } from "@/lib/data/intraday-watch";
@@ -68,6 +69,8 @@ const ADJ_FACTOR_META_KEY = "adj_factor_refreshed_at";
  */
 const LIFT_MAX_AGE_DAYS = 7;
 const LIFT_META_KEY = "lift_schedule_refreshed_at";
+/** 排雷事件从 2022 年起的整段回补做完的日子；没有 = 还没回补过 */
+const RISK_EVENT_META_KEY = "risk_event_backfilled_at";
 
 export type JobName =
   | "selfcheck" | "preopen" | "plan" | "intraday" | "close" | "post" | "night";
@@ -82,6 +85,8 @@ export interface JobDeps {
     sina: SourceClient; tencent: SourceClient; eastmoney: SourceClient; sw: SourceClient;
     /** 同花顺 F10：只用于减持计划。独立熔断，免得它被拦时连累东财 */
     ths: SourceClient;
+    /** 巨潮资讯：只用于排雷事件（立案 / 处罚 / 非标审计 / 警示函）。可选：老调用方与测试不传就跳过 */
+    cninfo?: SourceClient;
   };
   now: Date;
   /**
@@ -672,6 +677,26 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
         const msg = (e as Error).message;
         console.error(`[night] 增减持失败：${msg}`);
         recordGap(db, date, clients.eastmoney.source, "holder_change", `增减持抛错：${msg}`, true);
+      }
+
+      /**
+       * 排雷事件（立案 / 处罚 / 非标审计 / 警示函，巨潮公告标题检索）。
+       * 第一次跑从 2022 年起回补（约 4 分钟），之后每晚只看近 10 天。
+       * 回补成功才记 meta：中途失败的话下一晚整段重来，INSERT OR IGNORE 不会重复写。
+       */
+      if (clients.cninfo) {
+        try {
+          const done = getMeta(db, RISK_EVENT_META_KEY);
+          const from = done === null ? "2022-01-01" : addDays(date, -10);
+          const r = await collectRiskEvents(db, clients.cninfo, { from, to: date, date });
+          stats.riskEvents = r.written;
+          stats.riskEventFailed = r.failed.length;
+          if (done === null && r.failed.length === 0) setMeta(db, RISK_EVENT_META_KEY, date);
+        } catch (e) {
+          const msg = (e as Error).message;
+          console.error(`[night] 排雷事件失败：${msg}`);
+          recordGap(db, date, clients.cninfo.source, "risk_event", `排雷事件抛错：${msg}`, true);
+        }
       }
 
 

@@ -19,6 +19,7 @@ import { runSignalReport } from "@/lib/research/signal-report";
 import { runBounceFilter } from "@/lib/research/bounce-filter";
 import { runEdgeAttribution } from "@/lib/research/edge-attribution";
 import { runIntradayEntry } from "@/lib/research/intraday-entry";
+import { runPickArena } from "@/lib/research/pick-arena";
 import { runTrendPool } from "@/lib/research/trend-pool";
 
 /** 报告分几档：一天里每档最多写一次 */
@@ -93,6 +94,7 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
   section(lines, "今日提醒清单（决策日志）", out => todaysAlerts(db, day, out));
   section(lines, "提醒对账 + 生效参数（signal:report --settle）", out => runSignalReport(db, out, { settle: true }));
   section(lines, "反抽别追 × 影子盘推荐（bounce:filter）", out => runBounceFilter(db, out));
+  section(lines, "选股擂台：多个选股思路同口径比（pick:arena）", out => runPickArena(db, out));
   section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   section(lines, "按 10:40 / 14:30 买卖重算推荐（intraday:entry）", out => runIntradayEntry(db, out));
   section(lines, "趋势票池 + 由股反推板块（trend:pool）", out => runTrendPool(db, out));

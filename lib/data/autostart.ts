@@ -145,6 +145,8 @@ export function startAutostart(
     sw: createClient("sw", { db, minIntervalMs: 800 }),
     // 同花顺 F10：每晚只抓二三十只发了减持预披露的票，节流给宽一点
     ths: createClient("ths", { db, minIntervalMs: 800 }),
+    // 巨潮资讯：每晚排雷事件检索。首次回补要翻几百页，节流给宽
+    cninfo: createClient("cninfo", { db, minIntervalMs: 800 }),
   };
 
   const scheduler = createScheduler({
