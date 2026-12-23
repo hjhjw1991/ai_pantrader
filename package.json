@@ -66,6 +66,7 @@
     "reversal:replay": "tsx scripts/reversal_replay.ts",
     "bounce:filter": "tsx scripts/bounce_filter.ts",
     "edge:attr": "tsx scripts/edge_attribution.ts",
+    "intraday:entry": "tsx scripts/intraday_entry.ts",
     "trend:pool": "tsx scripts/trend_pool.ts"
   },
   "dependencies": {
