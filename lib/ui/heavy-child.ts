@@ -124,4 +124,5 @@ export function runInChild<Req, P, R>(
 /** 子进程认的请求。dbPath 由父进程给：子进程不自己解析配置，免得两边对"哪个库"看法不一 */
 export type HeavyRequest =
   | { kind: "backtest"; dbPath: string; input: import("@/lib/ui/adapters/engines").BacktestRunInput }
-  | { kind: "sweep"; dbPath: string; input: import("@/lib/ui/adapters/engines").SweepRunInput };
+  | { kind: "sweep"; dbPath: string; input: import("@/lib/ui/adapters/engines").SweepRunInput }
+  | { kind: "pick"; dbPath: string };

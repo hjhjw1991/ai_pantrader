@@ -13,7 +13,7 @@ import type { QuickFunction, QuickSecurity } from "@/lib/ui/quick-search";
  * 敲代码、名称或拼音首字母，↑↓ 选、回车跳。股票 → K 线换成它（在决策列表里的顺带选中那一行）；
  * 功能 → 和侧边栏同号的抽屉。
  *
- * 不用"直接敲数字就弹出"：侧边栏的 0–5 已经是抽屉快捷键，A 股代码又以 0/3/6 开头，两者必然打架。
+ * 不用"直接敲数字就弹出"：侧边栏的 0–6 已经是抽屉快捷键，A 股代码又以 0/3/6 开头，两者必然打架。
  * 只做跳转，不做任何决策计算。
  */
 type Hit = { kind: "func"; f: QuickFunction } | { kind: "sec"; s: QuickSecurity };
@@ -89,7 +89,7 @@ export function KeyWizard() {
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[18vh] bg-black/40" onMouseDown={() => setOpen(false)}>
       <div role="dialog" aria-label="键盘精灵" className="w-[420px] bg-panel border border-line-2 shadow-2xl" onMouseDown={e => e.stopPropagation()}>
         <input
-          ref={input} value={q} onChange={e => { setQ(e.target.value); setEnterWaiting(false); }} placeholder="代码 / 名称 / 拼音首字母；数字 0–5 跳抽屉"
+          ref={input} value={q} onChange={e => { setQ(e.target.value); setEnterWaiting(false); }} placeholder="代码 / 名称 / 拼音首字母；数字 0–6 跳抽屉"
           className="w-full h-11 px-3 bg-bg text-[15px] text-ink outline-none border-b border-line placeholder:text-ink-3"
           onKeyDown={e => {
             if (e.key === "Escape") { e.preventDefault(); setOpen(false); }

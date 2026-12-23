@@ -60,7 +60,7 @@ describe("matchFunctions", () => {
   it("单个数字对应侧边栏同号；按名字也能找", () => {
     expect(matchFunctions("0")).toEqual([{ key: "0", title: "作战台", slug: null }]);
     expect(matchFunctions("3").map(f => f.slug)).toEqual(["market"]);
-    expect(matchFunctions("设置").map(f => f.key)).toEqual(["5"]);
+    expect(matchFunctions("设置").map(f => f.key)).toEqual(["6"]);
     expect(matchFunctions("600519")).toEqual([]);
   });
 });

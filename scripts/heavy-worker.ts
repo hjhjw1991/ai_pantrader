@@ -1,11 +1,12 @@
 /**
- * 重活子进程：回测 / 参数扫描。由 lib/ui/heavy-child.ts 的 runInChild 拉起，不单独运行。
+ * 重活子进程：回测 / 参数扫描 / 选股。由 lib/ui/heavy-child.ts 的 runInChild 拉起，不单独运行。
  *
  * 只读打开库，算完把结果经 IPC 发回去；存档仍由网页进程写（写路径只有一条）。
  * 父进程发 abort → 置协作式取消标志 → 回放在两个交易日之间停下 → 回 aborted。
  */
 import Database from "better-sqlite3";
 import { ReplayAborted, runBacktestAsync, runSweepAsync } from "@/lib/ui/adapters/engines";
+import { runTrendPick } from "@/lib/pick/trend-pick";
 import type { HeavyRequest } from "@/lib/ui/heavy-child";
 
 const signal = { aborted: false };
@@ -24,9 +25,12 @@ async function run(req: HeavyRequest): Promise<unknown> {
   try {
     db = new Database(req.dbPath, { readonly: true, fileMustExist: true });
     db.pragma("busy_timeout = 3000");
-    const value = req.kind === "backtest"
-      ? await runBacktestAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) })
-      : await runSweepAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) });
+    // 选股只看最新一个交易日，几秒就完，不报进度、不支持中途取消
+    const value = req.kind === "pick"
+      ? runTrendPick(db)
+      : req.kind === "backtest"
+        ? await runBacktestAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) })
+        : await runSweepAsync(db, req.input, { signal, onProgress: p => send({ type: "progress", p }) });
     return { type: "result", value };
   } catch (e) {
     if (e instanceof ReplayAborted) return { type: "aborted", done: e.done, total: e.total };

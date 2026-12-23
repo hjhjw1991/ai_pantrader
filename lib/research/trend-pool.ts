@@ -113,26 +113,58 @@ function avg(prefix: Float64Array, i: number, n: number, miss?: Int32Array): num
   return Number.isFinite(x) ? x : null;
 }
 
-export function trendFlags(bars: readonly Bar[], i: number, ctx: SeriesCtx): TrendFlags | null {
+/** 判定用到的原始数值 —— 选股界面逐条展示"为什么入选"靠它 */
+export interface TrendMetrics {
+  /** 过去 strongLookback 根里的涨停次数 */
+  limitUps: number;
+  /** 收盘相对 20 日线 / 5 日线 / 60 日线（%） */
+  aboveMa20Pct: number;
+  aboveMa5Pct: number;
+  aboveMa60Pct: number;
+  /** 20 日线 5 天前 → 今天的变化（%）；60 日线 10 天前 → 今天（%） */
+  ma20SlopePct: number;
+  ma60SlopePct: number;
+  /** 5 日均量 / 20 日均量 */
+  volRatio: number;
+  /** 收盘在过去 posLookback 根高低区间里的位置（0 = 最低，1 = 最高） */
+  position: number | null;
+}
+
+export function trendMetrics(bars: readonly Bar[], i: number, ctx: SeriesCtx): TrendMetrics | null {
   if (i < RULE.minListedBars) return null;
   const c = bars[i].c;
   const ma5 = avg(ctx.pc, i, 5), ma20 = avg(ctx.pc, i, 20), ma20p = avg(ctx.pc, i - 5, 20);
   const ma60 = avg(ctx.pc, i, 60), ma60p = avg(ctx.pc, i - 10, 60);
   const v5 = avg(ctx.pv, i, 5, ctx.pvMiss), v20 = avg(ctx.pv, i, 20, ctx.pvMiss);
   if (ma5 === null || ma20 === null || ma20p === null || ma60 === null || ma60p === null
-    || v5 === null || v20 === null || !(c > 0) || !(v20 > 0)) return null;
-
+    || v5 === null || v20 === null || !(c > 0) || !(v20 > 0) || !(ma20p > 0) || !(ma60p > 0)) return null;
   const from = Math.max(0, i - RULE.strongLookback);
-  const strongPast = ctx.lu[i] - ctx.lu[from] >= RULE.minLimitUps;
-
-  const vr = v5 / v20;
-  const dailyUp = c > ma20 && ma20 > ma20p && vr >= RULE.volRatioMin && vr <= RULE.volRatioMax;
-  const accelerating = (c / ma20 - 1) * 100 > RULE.maxAboveMa20Pct || (c / ma5 - 1) * 100 > RULE.maxAboveMa5Pct;
-  const weeklyUp = c > ma60 && ma60 > ma60p;
   const lo = ctx.lo[i], hi = ctx.hi[i];
-  const lowPosition = hi > lo && (c - lo) / (hi - lo) <= RULE.maxPosition;
+  return {
+    limitUps: ctx.lu[i] - ctx.lu[from],
+    aboveMa20Pct: (c / ma20 - 1) * 100,
+    aboveMa5Pct: (c / ma5 - 1) * 100,
+    aboveMa60Pct: (c / ma60 - 1) * 100,
+    ma20SlopePct: (ma20 / ma20p - 1) * 100,
+    ma60SlopePct: (ma60 / ma60p - 1) * 100,
+    volRatio: v5 / v20,
+    position: hi > lo ? (c - lo) / (hi - lo) : null,
+  };
+}
 
-  return { strongPast, dailyUp, accelerating, weeklyUp, lowPosition };
+export function flagsOf(m: TrendMetrics): TrendFlags {
+  return {
+    strongPast: m.limitUps >= RULE.minLimitUps,
+    dailyUp: m.aboveMa20Pct > 0 && m.ma20SlopePct > 0 && m.volRatio >= RULE.volRatioMin && m.volRatio <= RULE.volRatioMax,
+    accelerating: m.aboveMa20Pct > RULE.maxAboveMa20Pct || m.aboveMa5Pct > RULE.maxAboveMa5Pct,
+    weeklyUp: m.aboveMa60Pct > 0 && m.ma60SlopePct > 0,
+    lowPosition: m.position !== null && m.position <= RULE.maxPosition,
+  };
+}
+
+export function trendFlags(bars: readonly Bar[], i: number, ctx: SeriesCtx): TrendFlags | null {
+  const m = trendMetrics(bars, i, ctx);
+  return m === null ? null : flagsOf(m);
 }
 
 /** 备胎 = 冷宫 + 日线上涨 + 不加速 + 周线上涨 + 位置不高 */

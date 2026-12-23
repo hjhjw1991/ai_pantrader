@@ -9,6 +9,7 @@ import MarketView from "@/components/views/MarketView";
 import LedgerView from "@/components/views/LedgerView";
 import LabView from "@/components/views/LabView";
 import SettingsView from "@/components/views/SettingsView";
+import PickView from "@/components/views/PickView";
 
 type TabbedView = { labels: string[]; render: (tab: number) => JSX.Element };
 
@@ -25,12 +26,14 @@ const VIEWS: Partial<Record<DrawerSlug, () => JSX.Element>> = {
 };
 
 /** 抽屉路由的统一出口：@drawer 槽里的每个 page.tsx 只调它 */
-export function DrawerContent({ slug, tab }: { slug: DrawerSlug; tab?: string | string[] }) {
+export function DrawerContent({ slug, tab, run }: { slug: DrawerSlug; tab?: string | string[]; run?: string | string[] }) {
   const d = drawerOf(slug);
   if (d === null) notFound();
   const tabbed = TABBED[slug];
   let body: JSX.Element;
-  if (tabbed !== undefined) {
+  if (slug === "pick") {
+    body = <PickView run={run} />;
+  } else if (tabbed !== undefined) {
     const i = drawerTabIndex(tab, tabbed.labels.length);
     body = <DrawerTabs labels={tabbed.labels} active={i}>{tabbed.render(i)}</DrawerTabs>;
   } else {

@@ -14,7 +14,7 @@
  * （和 lib/ui/db 的只读连接、tableCountsCached 的缓存同一个理由）。
  */
 
-export type HeavyKind = "backtest" | "sweep";
+export type HeavyKind = "backtest" | "sweep" | "pick";
 
 export interface HeavyJob {
   kind: HeavyKind;
@@ -25,7 +25,7 @@ export interface HeavyJob {
   abort: { aborted: boolean };
 }
 
-const KIND_CN: Record<HeavyKind, string> = { backtest: "回测", sweep: "参数扫描" };
+const KIND_CN: Record<HeavyKind, string> = { backtest: "回测", sweep: "参数扫描", pick: "选股" };
 
 function slot(): { job: HeavyJob | null } {
   const g = globalThis as unknown as { __pantraderHeavy?: { job: HeavyJob | null } };

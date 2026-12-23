@@ -8,8 +8,8 @@ import { DRAWERS, drawerAt, type DrawerIcon } from "@/lib/ui/drawers";
 import { useDrawerGate } from "@/components/drawer/DrawerGate";
 
 /**
- * 左侧导航：作战台 + 五个抽屉。可折叠成一列图标（记在本机，下次打开保持）。
- * 数字键 1–5 开对应抽屉（再按一次关掉），0 回作战台，r 刷新；焦点在输入框里时不拦按键。
+ * 左侧导航：作战台 + 六个抽屉。可折叠成一列图标（记在本机，下次打开保持）。
+ * 数字键 1–6 开对应抽屉（再按一次关掉），0 回作战台，r 刷新；焦点在输入框里时不拦按键。
  *
  * 关抽屉一律走 DrawerGate 的 close()，不自己 push("/") —— 这里是第二条关闭路径
  * （另一条是抽屉右上角的按钮）。自己 push 的话，"抽屉已经关了"这件事实
@@ -23,6 +23,7 @@ const PATHS: Record<DrawerIcon | "home", string> = {
   layers: "M12 3l9 5-9 5-9-5 9-5zM3 13l9 5 9-5M3 17l9 5 9-5",
   bars: "M4 20V10M10 20V4M16 20v-7M22 20H2",
   flask: "M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7 15h10",
+  target: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 1v4M12 19v4M1 12h4M19 12h4",
   gear: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1",
 };
 
@@ -114,7 +115,7 @@ export function Sidebar({ mode, health }: { mode: string; health: { label: strin
           <>
             <span>数据源 <span className={health.tone}>{health.label}</span></span>
             <span>执行 <span className="text-ink-2">{mode}</span> · 不自动下单</span>
-            <span className="text-ink-3">0 作战台 · 1–5 抽屉 · [ 收起</span>
+            <span className="text-ink-3">0 作战台 · 1–6 抽屉 · [ 收起</span>
           </>
         )}
       </div>

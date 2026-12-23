@@ -10,7 +10,7 @@ import { DRAWERS, closedFlagAfterLinkClick, closedFlagAfterNav, drawerAt, drawer
  */
 
 describe("drawerAt", () => {
-  it("落在五个抽屉路由上时认出来", () => {
+  it("落在每个抽屉路由上时认出来", () => {
     for (const d of DRAWERS) expect(drawerAt(`/${d.slug}`)).toBe(d.slug);
   });
 

@@ -101,7 +101,8 @@ There is one main page, `/`, the cockpit. The top row shows the market environme
 | 2 | `/shadow` | Shadow book: per-combination results, graduation progress, pending switches, rollback |
 | 3 | `/market` | Market: limit-up aggregates, board ladder, sector moves, dragon-tiger list |
 | 4 | `/ledger` | Review and backtest: prediction ledger and reconciliation, hit rate, parameter suggestions; backtesting and walk-forward |
-| 5 | `/settings` | Source health, gaps, scheduler status, **strategy management**, parameter panel, import/export |
+| 5 | `/pick` | Stock picking: one click runs the "trend pool, sector inferred bottom-up" method over the whole market and lists candidate industries and stocks; a funnel shows how many names survive each step, and each stock lists every condition with its actual value against the threshold; past runs stay in a history list with each pick's return since, against the market. Still under historical validation: treat it as a watchlist only |
+| 6 | `/settings` | Source health, gaps, scheduler status, **strategy management**, parameter panel, import/export |
 
 Pages refresh themselves every 60 seconds, plus an SSE push — gear changes, new buy candidates, and hard-line breaks raise a desktop notification; routine data refreshes do not.
 
