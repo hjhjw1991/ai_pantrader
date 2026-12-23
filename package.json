@@ -65,7 +65,8 @@
     "signal:report": "tsx scripts/signal_report.ts",
     "reversal:replay": "tsx scripts/reversal_replay.ts",
     "bounce:filter": "tsx scripts/bounce_filter.ts",
-    "edge:attr": "tsx scripts/edge_attribution.ts"
+    "edge:attr": "tsx scripts/edge_attribution.ts",
+    "trend:pool": "tsx scripts/trend_pool.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

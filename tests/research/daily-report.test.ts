@@ -33,7 +33,7 @@ describe("研究报告", () => {
   it("空库也能出完整报告：每节都在，不抛", () => {
     t = makeTempDb();
     const text = buildResearchReport(t.db, "post");
-    for (const title of ["数据底子", "今日提醒清单", "提醒对账 + 生效参数", "反抽别追 × 影子盘推荐", "选股环节归因"]) {
+    for (const title of ["数据底子", "今日提醒清单", "提醒对账 + 生效参数", "反抽别追 × 影子盘推荐", "选股环节归因", "趋势票池"]) {
       expect(text).toContain(title);
     }
     expect(text).not.toContain("这一节出错");
