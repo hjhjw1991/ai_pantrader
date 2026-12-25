@@ -68,6 +68,7 @@
     "edge:attr": "tsx scripts/edge_attribution.ts",
     "intraday:entry": "tsx scripts/intraday_entry.ts",
     "pick:arena": "tsx scripts/pick_arena.ts",
+    "pm:screen": "tsx scripts/pm_screen.ts",
     "trend:pool": "tsx scripts/trend_pool.ts"
   },
   "dependencies": {

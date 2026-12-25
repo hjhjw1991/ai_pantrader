@@ -1140,3 +1140,51 @@ export async function fetchHolderChanges(
   });
   return { rows: parseHolderChanges(data), raw: data.length };
 }
+
+/* ------------------------------ 业绩预告 ------------------------------ */
+
+export interface EarningsForecastRow {
+  code: string;
+  noticeDate: string;
+  reportDate: string;
+  type: string | null;
+  /** 同比增幅下限 / 上限，百分数（东财原样） */
+  ampLower: number | null;
+  ampUpper: number | null;
+  /** 预计归母净利润下限 / 上限，元 */
+  amtLower: number | null;
+  amtUpper: number | null;
+  /** 上年同期归母净利润，元 */
+  prevAmt: number | null;
+}
+
+export function parseEarningsForecast(data: any[]): EarningsForecastRow[] {
+  return data.map(x => ({
+    code: String(x.SECURITY_CODE ?? ""),
+    noticeDate: day10(x.NOTICE_DATE),
+    reportDate: day10(x.REPORT_DATE),
+    type: typeof x.PREDICT_TYPE === "string" && x.PREDICT_TYPE ? x.PREDICT_TYPE : null,
+    ampLower: numOrNull(x.ADD_AMP_LOWER), ampUpper: numOrNull(x.ADD_AMP_UPPER),
+    amtLower: numOrNull(x.PREDICT_AMT_LOWER), amtUpper: numOrNull(x.PREDICT_AMT_UPPER),
+    prevAmt: numOrNull(x.PREYEAR_SAME_PERIOD),
+  })).filter(r => /^\d{6}$/.test(r.code) && r.noticeDate.length === 10 && r.reportDate.length === 10);
+}
+
+/**
+ * 业绩预告，按公告日区间。只取归母净利润（PREDICT_FINANCE_CODE=004）：
+ * 同一份预告东财拆成每股收益 / 净利润 / 扣非 / 营收等多行，只留一行才不会一份公告算几次。
+ * 一年约 5000~6000 条，10~12 页。
+ */
+export async function fetchEarningsForecast(
+  client: SourceClient, from: string, to: string
+): Promise<EarningsForecastRow[]> {
+  const data = await fetchDcReport(client, "earnings forecast", {
+    reportName: "RPT_PUBLIC_OP_NEWPREDICT",
+    columns: "SECURITY_CODE,NOTICE_DATE,REPORT_DATE,PREDICT_TYPE,ADD_AMP_LOWER,ADD_AMP_UPPER," +
+      "PREDICT_AMT_LOWER,PREDICT_AMT_UPPER,PREYEAR_SAME_PERIOD",
+    filter: `(PREDICT_FINANCE_CODE="004")(NOTICE_DATE>='${from}')(NOTICE_DATE<='${to}')`,
+    // 排序键覆盖主键，翻页边界才稳（同 fetchLiftSchedule 的教训）
+    sort: "NOTICE_DATE,SECURITY_CODE,REPORT_DATE", order: "1,1,1",
+  });
+  return parseEarningsForecast(data);
+}

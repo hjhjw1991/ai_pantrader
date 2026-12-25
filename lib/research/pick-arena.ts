@@ -20,7 +20,7 @@
  *
  * 排雷（用户 2026-12-24：加上半年内财务造假这类信息）：
  *   公司本身 180 天内被立案 / 处罚 / 年报非标审计（risk_event）；未来 30 天有占流通股 ≥5% 的解禁；
- *   正处在已披露的减持计划窗口里。每个思路另报「先排雷再取前 N」的结果，
+ *   正处在已披露的减持计划窗口里；30 天内发过业绩预告且是首亏 / 增亏 / 预减（2026-12-25 加）。每个思路另报「先排雷再取前 N」的结果，
  *   另有一节单看被标记的票之后跑输多少 —— 排雷本身值不值，用数据说话。
  *
  * 只读，不写库。
@@ -73,6 +73,12 @@ export interface Feat {
   /** 趋势票池备胎（trend:pool ①）与离 20 日线距离 */
   trendCand: boolean;
   aboveMa20: number | null;
+  /**
+   * 近 7 个自然日（约 5 个交易日）内公告的业绩预告里，预增 / 略增 / 扭亏的净利润同比增幅下限（%），
+   * 取最大的一份；扭亏没有增幅的按 100 算，封顶 500。没有这类公告 = null。
+   * 公告日当晚就知道，次日买：不偷看。
+   */
+  fcAmp: number | null;
 }
 
 export interface Idea {
@@ -107,6 +113,7 @@ export const IDEAS: readonly Idea[] = [
       (f.instNet === null || !(f.instNet > 0) ? null : f.instNet) },
   { id: "indlag", name: "强势行业里的低位票", why: "申万一级 20 日涨幅前 3 的行业里，自身 20 日涨幅最小的", score: f =>
       (!f.indTop || f.ret20 === null ? null : -f.ret20) },
+  { id: "earn", name: "业绩预增", why: "近 5 个交易日公告预增 / 扭亏，按净利润增幅下限排（公告后漂移）", score: f => f.fcAmp },
   { id: "chase", name: "追强（对照）", why: "近 5 日涨得最多 —— 现行推荐的风格", score: f => f.ret5, control: true },
   { id: "trend", name: "趋势票池（对照）", why: "trend:pool ① 备胎，离 20 日线最近的优先", score: f =>
       (!f.trendCand || f.aboveMa20 === null ? null : -f.aboveMa20), control: true },
@@ -174,22 +181,48 @@ function hasTable(db: Db, name: string): boolean {
 }
 
 const fmtPct = (x: number | null): string => (x === null ? "—" : `${x >= 0 ? "+" : ""}${x.toFixed(2)}%`);
-const fmtT = (s: ClusteredStat): string => (s.t === null ? "—" : Math.abs(s.t) >= 100 ? (s.t > 0 ? ">99" : "<-99") : s.t.toFixed(1));
-const cell = (s: ClusteredStat): string => (s.mean === null ? "—" : `${fmtPct(s.mean)} t${fmtT(s)}`);
+export const fmtT = (s: ClusteredStat): string => (s.t === null ? "—" : Math.abs(s.t) >= 100 ? (s.t > 0 ? ">99" : "<-99") : s.t.toFixed(1));
+export const cell = (s: ClusteredStat): string => (s.mean === null ? "—" : `${fmtPct(s.mean)} t${fmtT(s)}`);
 /** 中文按两格宽对齐 */
-function padW(s: string, w: number): string {
+export function padW(s: string, w: number): string {
   let n = 0;
   for (const ch of s) n += /[\u0000-\u00ff]/.test(ch) ? 1 : 2;
   return s + " ".repeat(Math.max(0, w - n));
 }
 
-type RiskTag = "立案" | "处罚" | "非标审计" | "解禁" | "减持";
-const RISK_TAGS: readonly RiskTag[] = ["立案", "处罚", "非标审计", "解禁", "减持"];
+type RiskTag = "立案" | "处罚" | "非标审计" | "解禁" | "减持" | "预亏";
+const RISK_TAGS: readonly RiskTag[] = ["立案", "处罚", "非标审计", "解禁", "减持", "预亏"];
+/** 业绩预告：算「预增」的类型 / 算「预亏」排雷的类型 */
+const FC_GOOD = new Set(["预增", "略增", "扭亏"]);
+const FC_BAD = new Set(["首亏", "增亏", "预减"]);
+const FC_GOOD_DAYS = 7, FC_BAD_DAYS = 30;
 
 export interface ArenaOpts {
   cost?: number; top?: number; ideas?: readonly Idea[];
   /** 测试用：模拟库的成交量量级小，放宽流动性门槛 */
   minAmt20?: number;
+}
+
+/** 某票某天是不是 ST：有 ST 历史按历史，否则按现在的名字 */
+export function stChecker(db: Db): (code: string, d: string) => boolean {
+  const stHist = new Map<string, Array<{ from: string; to: string | null }>>();
+  const stNow = new Set<string>();
+  if (hasTable(db, "security")) {
+    for (const r of db.prepare(`SELECT code, name, is_st_history_json h FROM security`).all() as Array<{ code: string; name: string | null; h: string | null }>) {
+      if (r.h) {
+        try {
+          const segs = (JSON.parse(r.h) as Array<{ from?: string; to?: string | null }>)
+            .filter(s => typeof s.from === "string").map(s => ({ from: s.from!, to: s.to ?? null }));
+          if (segs.length) stHist.set(r.code, segs);
+        } catch { /* 坏 JSON 当没有 */ }
+      } else if (r.name && /ST/i.test(r.name)) stNow.add(r.code);
+    }
+  }
+  return (code, d) => {
+    const h = stHist.get(code);
+    if (h) return h.some(s => s.from <= d && (s.to === null || d <= s.to));
+    return stNow.has(code);
+  };
 }
 
 export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpts = {}): void {
@@ -208,24 +241,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
   const D = days.length;
 
   // ── 静态资料 ──
-  const stHist = new Map<string, Array<{ from: string; to: string | null }>>();
-  const stNow = new Set<string>();
-  if (hasTable(db, "security")) {
-    for (const r of db.prepare(`SELECT code, name, is_st_history_json h FROM security`).all() as Array<{ code: string; name: string | null; h: string | null }>) {
-      if (r.h) {
-        try {
-          const segs = (JSON.parse(r.h) as Array<{ from?: string; to?: string | null }>)
-            .filter(s => typeof s.from === "string").map(s => ({ from: s.from!, to: s.to ?? null }));
-          if (segs.length) stHist.set(r.code, segs);
-        } catch { /* 坏 JSON 当没有 */ }
-      } else if (r.name && /ST/i.test(r.name)) stNow.add(r.code);
-    }
-  }
-  const isSt = (code: string, d: string): boolean => {
-    const h = stHist.get(code);
-    if (h) return h.some(s => s.from <= d && (s.to === null || d <= s.to));
-    return stNow.has(code);
-  };
+  const isSt = stChecker(db);
 
   const spans = new Map<string, Array<{ from: string; to: string | null; name: string }>>();
   if (hasTable(db, "sw_industry_span")) {
@@ -267,6 +283,27 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
       const a = reductions.get(r.code) ?? []; a.push({ seen: r.s.slice(0, 10), end: r.e }); reductions.set(r.code, a);
     }
   }
+  // 业绩预告，按代码、公告日升序
+  const forecasts = new Map<string, Array<{ date: string; type: string; amp: number | null }>>();
+  if (hasTable(db, "earnings_forecast")) {
+    for (const r of db.prepare(`SELECT code, notice_date d, type t, amp_lower a FROM earnings_forecast WHERE type IS NOT NULL ORDER BY notice_date`)
+      .all() as Array<{ code: string; d: string; t: string; a: number | null }>) {
+      if (!FC_GOOD.has(r.t) && !FC_BAD.has(r.t)) continue;
+      const a = forecasts.get(r.code) ?? []; a.push({ date: r.d, type: r.t, amp: r.a }); forecasts.set(r.code, a);
+    }
+  }
+  /** 近 FC_GOOD_DAYS 天内最大的预增幅度（见 Feat.fcAmp） */
+  function fcAmpOf(code: string, d: string): number | null {
+    const lo = addDays(d, -FC_GOOD_DAYS);
+    let best: number | null = null;
+    for (const f of forecasts.get(code) ?? []) {
+      if (f.date > d) break;
+      if (f.date <= lo || !FC_GOOD.has(f.type)) continue;
+      const v = Math.min(500, f.amp ?? (f.type === "扭亏" ? 100 : NaN));
+      if (Number.isFinite(v) && (best === null || v > best)) best = v;
+    }
+    return best;
+  }
   function riskTags(code: string, d: string): RiskTag[] {
     const tags: RiskTag[] = [];
     const lo = addDays(d, -RISK.eventDays);
@@ -276,6 +313,8 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     const hi = addDays(d, RISK.liftDays);
     if ((lifts.get(code) ?? []).some(x => x > d && x <= hi)) tags.push("解禁");
     if ((reductions.get(code) ?? []).some(x => x.seen <= d && d <= x.end)) tags.push("减持");
+    const flo = addDays(d, -FC_BAD_DAYS);
+    if ((forecasts.get(code) ?? []).some(x => x.date > flo && x.date <= d && FC_BAD.has(x.type))) tags.push("预亏");
     return tags;
   }
 
@@ -331,7 +370,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
   const f: Feat = {
     code: "", c: 0, ret5: null, ret20: null, mom: null, std20: null, ma20: null, ma20prev: null, ma60: null,
     vr: null, amt20: null, floatCap: null, pe: null, pb: null, marginChg: null, instNet: null,
-    indTop: false, indRet20: null, trendCand: false, aboveMa20: null,
+    indTop: false, indRet20: null, trendCand: false, aboveMa20: null, fcAmp: null,
   };
 
   for (const code of codes) {
@@ -409,6 +448,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
       const fl = trendFlags(bars, i, ctx);
       f.trendCand = fl !== null && isCandidate(fl);
       f.aboveMa20 = f.trendCand ? trendMetrics(bars, i, ctx)!.aboveMa20Pct : null;
+      f.fcAmp = fcAmpOf(code, d);
 
       const tags = riskTags(code, d);
       for (const t of tags) riskObs.get(t)!.push({ di, ret: ret.pm });
@@ -445,7 +485,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     `一字涨停买不进，收盘封板尾盘买不进；扣 ${COST}%，减同口径全市场等权`);
   out(`  训练段 ~2024-12-31 / 验证段 2025 起。主口径（事先定死）：尾盘买、持有 ${MAIN_HOLD} 天。` +
     `过线 = 验证段 t ≥ ${tCrit.toFixed(2)}（${candidates} 个思路的 Bonferroni 门槛）且训练段为正；对照组不参与`);
-  out(`  排雷：180 天内公司被立案 / 处罚 / 年报非标审计，未来 30 天解禁 ≥ 流通股 5%，处在减持计划窗口 —— 先剔除再取前 ${TOP}`);
+  out(`  排雷：180 天内公司被立案 / 处罚 / 年报非标审计，未来 30 天解禁 ≥ 流通股 5%，处在减持计划窗口，30 天内预告首亏 / 增亏 / 预减 —— 先剔除再取前 ${TOP}`);
 
   out(`\n  ${padW("思路", 22)}${padW("天数", 6)}${padW("训练段", 16)}${padW("验证段", 16)}${padW("排雷后验证段", 16)}判定`);
   const ranked = ideas.map((idea, ii) => {

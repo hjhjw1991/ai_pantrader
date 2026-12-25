@@ -81,6 +81,7 @@ export const BAK_TABLES = [
   "data_gap", "source_health",
   // 排雷事件（042）：巨潮检索结果会变、历史公告可能下架，不可再生
   "risk_event",
+  "earnings_forecast",
   // 策略与台账。预测/成交/持仓是不可再生的历史资产，必须跟数据一起搬。
   // strategy 另有 .ptstrat 单独导出（spec §9.2），但 .ptbak 也带一份，
   // 否则换机后台账里的 strategy_id 会指向不存在的策略。

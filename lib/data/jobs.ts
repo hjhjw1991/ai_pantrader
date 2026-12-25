@@ -21,6 +21,7 @@ import { collectMargin } from "@/lib/data/collectors/margin";
 import { collectMutual } from "@/lib/data/collectors/mutual";
 import { collectHolderChanges } from "@/lib/data/collectors/holder-change";
 import { collectRiskEvents } from "@/lib/data/collectors/risk-event";
+import { collectEarningsForecast } from "@/lib/data/collectors/earnings-forecast";
 import { collectAdjustFactors } from "@/lib/data/collectors/adjust-factor";
 import { watchPool } from "@/lib/data/watch-pool";
 import type { IntradayWatchSync } from "@/lib/data/intraday-watch";
@@ -71,6 +72,8 @@ const LIFT_MAX_AGE_DAYS = 7;
 const LIFT_META_KEY = "lift_schedule_refreshed_at";
 /** 排雷事件从 2022 年起的整段回补做完的日子；没有 = 还没回补过 */
 const RISK_EVENT_META_KEY = "risk_event_backfilled_at";
+/** 业绩预告从 2022 年起的整段回补做完的日子 */
+const EARNINGS_META_KEY = "earnings_forecast_backfilled_at";
 
 export type JobName =
   | "selfcheck" | "preopen" | "plan" | "intraday" | "close" | "post" | "night";
@@ -712,6 +715,23 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
         stats.valuationHistRemaining = v.remaining;
       } catch (e) {
         console.error(`[night] 历史估值回补失败：${(e as Error).message}`);
+      }
+
+      /**
+       * 业绩预告。第一次从 2022 年起回补（约 50 页，1 分钟内），之后每晚重拉近 30 天
+       * （东财偶尔晚几天才补录，INSERT OR REPLACE 幂等）。
+       */
+      try {
+        const done = getMeta(db, EARNINGS_META_KEY);
+        const from = done === null ? "2022-01-01" : addDays(date, -30);
+        const r = await collectEarningsForecast(db, clients.eastmoney, { from, to: date, date });
+        stats.earningsForecast = r.written;
+        stats.earningsForecastFailed = r.failed.length;
+        if (done === null && r.failed.length === 0 && r.written > 0) setMeta(db, EARNINGS_META_KEY, date);
+      } catch (e) {
+        const msg = (e as Error).message;
+        console.error(`[night] 业绩预告失败：${msg}`);
+        recordGap(db, date, clients.eastmoney.source, "earnings_forecast", `业绩预告抛错：${msg}`, true);
       }
 
 
