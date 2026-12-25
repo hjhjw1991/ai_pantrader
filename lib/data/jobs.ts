@@ -14,7 +14,7 @@ import { collectLhb } from "@/lib/data/collectors/lhb";
 import { coverageReport, detectGaps, recordGap, resolveGapsForKind } from "@/lib/data/gap";
 import { collectSwIndustry, swSnapshotDue } from "@/lib/data/collectors/sw-industry";
 import { buildIndustrySpans } from "@/lib/data/collectors/industry-span";
-import { collectValuation } from "@/lib/data/collectors/valuation";
+import { collectValuation, backfillValuationHistory } from "@/lib/data/collectors/valuation";
 import { collectLiftSchedule } from "@/lib/data/collectors/lift";
 import { collectReductionPlans } from "@/lib/data/collectors/reduction-plan";
 import { collectMargin } from "@/lib/data/collectors/margin";
@@ -697,6 +697,21 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
           console.error(`[night] 排雷事件失败：${msg}`);
           recordGap(db, date, clients.cninfo.source, "risk_event", `排雷事件抛错：${msg}`, true);
         }
+      }
+
+      /**
+       * 历史估值回补（2022 年起，选股擂台的低估值 / 小市值要用）。
+       * 单日约 3.5 秒，每晚最多 20 分钟（约 300 天），从近往远补，3~4 晚补完；补齐后每晚只剩实时快照漏掉的个别天，几乎零请求。
+       */
+      try {
+        const v = await backfillValuationHistory(db, clients.eastmoney, {
+          from: "2022-01-01", to: date, budgetMs: 20 * 60_000,
+        });
+        stats.valuationHistDates = v.dates;
+        stats.valuationHistFailed = v.failed;
+        stats.valuationHistRemaining = v.remaining;
+      } catch (e) {
+        console.error(`[night] 历史估值回补失败：${(e as Error).message}`);
       }
 
 

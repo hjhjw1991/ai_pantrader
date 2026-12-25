@@ -678,6 +678,50 @@ export async function fetchValuations(
   return out;
 }
 
+/* ------------------------------ 历史估值 ------------------------------ */
+
+/**
+ * 某一天全市场的估值（datacenter RPT_VALUEANALYSIS_DET，2018 年起每个交易日都有）。
+ *
+ * 这张报表单页能给到 6000 条（实测一天约 5000 只一次取完），不受 DC_PAGE_SIZE 的 500 限制；
+ * 仍按 pages 翻页，防止哪天上限变小时静默只拿到前一页。
+ *
+ * 口径与实时快照不完全一样：这里 pe 是 **TTM**，实时 clist 的 f9 是动态市盈率。
+ * 正负号（是否亏损）两者一致，按 PB 选低估值的思路不受影响。
+ */
+export const VAL_HIST_PAGE_SIZE = 6000;
+
+export function parseValuationHistory(text: string): { rows: ValuationRow[]; pages: number } {
+  const { data, pages } = parseDcEnvelope(text, "valuation history");
+  return {
+    pages,
+    rows: data.map((x: any) => ({
+      code: String(x.SECURITY_CODE ?? ""),
+      pe: numOrNull(x.PE_TTM),
+      pb: numOrNull(x.PB_MRQ),
+      mktcap: numOrNull(x.TOTAL_MARKET_CAP),
+      floatMktcap: numOrNull(x.NOTLIMITED_MARKETCAP_A),
+    })).filter(r => /^\d{6}$/.test(r.code)),
+  };
+}
+
+export async function fetchValuationHistory(client: SourceClient, date: string): Promise<ValuationRow[]> {
+  const out: ValuationRow[] = [];
+  const filter = encodeURIComponent(`(TRADE_DATE='${date}')`);
+  for (let page = 1; ; page++) {
+    const url = `${DC_BASE}?reportName=RPT_VALUEANALYSIS_DET` +
+      `&columns=SECURITY_CODE,PE_TTM,PB_MRQ,TOTAL_MARKET_CAP,NOTLIMITED_MARKETCAP_A` +
+      `&source=WEB&client=WEB&pageNumber=${page}&pageSize=${VAL_HIST_PAGE_SIZE}` +
+      `&sortColumns=SECURITY_CODE&sortTypes=1&filter=${filter}`;
+    const r = await client.get(url, { referer: "https://data.eastmoney.com/" });
+    if (!r.ok) throw new Error(`em valuation history ${date} page ${page}: ${r.error}`);
+    const { rows, pages } = parseValuationHistory(r.text);
+    out.push(...rows);
+    if (rows.length === 0 || page >= pages) break;
+  }
+  return out;
+}
+
 /* -------------------------------- 解禁 -------------------------------- */
 
 export interface LiftRow {
