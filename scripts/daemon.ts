@@ -32,9 +32,10 @@ import { startAutostart, stopAutostart } from "@/lib/data/autostart";
 import {
   detachedSpawnSpec, handoverTo, readLockPid, startFreshnessGuard, watchSuccessor, WATCH_MS,
 } from "@/lib/data/freshness";
-import { closeDaemonLog, openDaemonLog } from "@/lib/data/daemon-log";
+import { closeDaemonLog, LOCK_HEARTBEAT_MS, openDaemonLog } from "@/lib/data/daemon-log";
 import { currentPlatform } from "@/lib/platform/keepawake";
-import { acquireLock, isAlive, releaseLock } from "@/lib/platform/singleton";
+import { acquireLock, isAlive, releaseLock, touchLock } from "@/lib/platform/singleton";
+import { commandLineOf, DAEMON_MARK } from "@/lib/platform/stop";
 import { runPreopenPlan } from "@/lib/plan/preopen";
 import { runFastWatch, runSignalWatch } from "@/lib/plan/watch";
 import { runWeeklyReview } from "@/lib/plan/review";
@@ -44,12 +45,39 @@ import { loadCliEnv } from "@/lib/config";
 loadCliEnv();
 
 const lockPath = path.join(getConfig().dataDir, "scheduler.pid");
-const lock = acquireLock(lockPath);
+const lock = acquireLock(lockPath, process.pid, {
+  // pid 复用识别：锁上的 pid 活着但命令行里没有 daemon 脚本名 = 早不是采集进程了
+  isDaemon: (pid) => {
+    const cmd = commandLineOf(pid);
+    return cmd === null ? null : cmd.includes(DAEMON_MARK);
+  },
+});
 
 if (!lock.acquired) {
   console.log(`[候潮 daemon] 已有采集进程在运行（pid ${lock.heldBy}），本进程退出`);
   process.exit(0);
 }
+if (lock.tookOver) {
+  const why = lock.tookOver.why === "pid-reused" ? "该 pid 已不是采集进程（被系统复用）" : "心跳已过期（进程卡死或已不是采集进程）";
+  console.log(`[候潮 daemon] 接管锁：原持锁 pid ${lock.tookOver.from} ${why}`);
+}
+
+/**
+ * 心跳：每分钟摸一下锁文件，让下一个拉起的进程 / 网页看门狗分得清"真有人在采"。
+ * 交班期间（让位之后）不摸也不判 —— 那时锁本来就不归我。
+ * 锁被别的活进程拿走（我卡死太久被接管了）：退出，别两个进程一起拉快照。
+ */
+let handingOver = false;
+setInterval(() => {
+  if (handingOver) return;
+  const st = touchLock(lockPath);
+  if (st === "missing") { acquireLock(lockPath); return; }
+  if (st === "lost") {
+    console.log(`[候潮 daemon] 锁已被 pid ${readLockPid(lockPath)} 接管，本进程退出`);
+    stopAutostart();
+    process.exit(0);
+  }
+}, LOCK_HEARTBEAT_MS).unref();
 
 /**
  * 启动自愈：把"上一任冻结进程"写坏的复权因子修回来。
@@ -243,10 +271,14 @@ startFreshnessGuard(Date.now(), {
   lockPath,
   // 让位：交班必须先把锁交出去。握着锁等的话，接班进程启动第一步 acquireLock
   // 会看到一个活着的持锁进程，打印"已有采集进程在运行"直接退出 —— 两个进程一起没
-  releaseLock: () => releaseLock(lockPath),
+  releaseLock: () => { handingOver = true; releaseLock(lockPath); },
   // 交班失败时接班进程可能已经把锁写成自己的 pid 才崩 —— 不拿回来的话，
   // 锁上是个死 pid，下一个拉起的进程会以为没人采集而重复启动
-  retakeLock: () => acquireLock(lockPath).acquired,
+  retakeLock: () => {
+    const ok = acquireLock(lockPath).acquired;
+    if (ok) handingOver = false;   // 拿回来了：恢复心跳
+    return ok;
+  },
   stop: () => stopAutostart(),
   exit: () => process.exit(0),
   sleep: (ms) => new Promise((res) => setTimeout(res, ms)),

@@ -50,3 +50,28 @@ export function closeDaemonLog(fd: number | "ignore"): void {
   if (typeof fd !== "number") return;
   try { process.getBuiltinModule("fs").closeSync(fd); } catch { /* 已关就算了 */ }
 }
+
+/**
+ * 采集进程的心跳：持锁的 daemon 每 LOCK_HEARTBEAT_MS 摸一下锁文件（更新 mtime）。
+ * 锁文件超过 LOCK_STALE_MS 没被摸过 = 持锁的不是活着的采集进程（崩了、被杀、卡死，
+ * 或者 pid 早被系统分给了别的程序 —— Windows 上 pid 复用很快）。
+ *
+ * 2026-12-26 ~ 12-28：锁里记着一个已死 daemon 的 pid，这个号被别的程序复用，
+ * 每次拉起的 daemon 都看到"活着的持锁进程"直接退出，整整一个交易日零采集、零提醒。
+ *
+ * 门槛要大于 daemon 单次同步阻塞事件循环的最长时间（研究报告整份重放约 4~5 分钟）。
+ */
+export const LOCK_HEARTBEAT_MS = 60_000;
+export const LOCK_STALE_MS = 20 * 60_000;
+
+/** 锁文件不存在或心跳过期 —— 网页服务据此重新拉起采集（instrumentation 看门狗） */
+export function lockLooksDead(dataDir: string, now: number = Date.now(), staleMs: number = LOCK_STALE_MS): boolean {
+  try {
+    const fs = process.getBuiltinModule("fs");
+    const path = process.getBuiltinModule("path");
+    const st = fs.statSync(path.join(dataDir, "scheduler.pid"));
+    return now - st.mtimeMs > staleMs;
+  } catch {
+    return true;
+  }
+}

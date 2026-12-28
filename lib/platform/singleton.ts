@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LOCK_STALE_MS } from "@/lib/data/daemon-log";
 
 /**
  * 跨平台单实例锁（PID 文件）。
@@ -21,6 +22,8 @@ export interface LockResult {
   /** 已持有锁的进程 pid（acquired=false 时有意义） */
   heldBy?: number;
   path: string;
+  /** 接管了谁的锁、为什么（只在接管活 pid 的锁时有） */
+  tookOver?: { from: number; why: "pid-reused" | "stale" };
 }
 
 export function isAlive(pid: number): boolean {
@@ -34,24 +37,69 @@ export function isAlive(pid: number): boolean {
   }
 }
 
+export interface AcquireOpts {
+  /** 当前时间（测试注入） */
+  now?: number;
+  /** 心跳过期门槛，默认 LOCK_STALE_MS */
+  staleMs?: number;
+  /**
+   * 这个 pid 是不是采集进程（看命令行里有没有 daemon 脚本名）。
+   * false = pid 已被系统分给别的程序，锁可接管；null = 查不出来，只按心跳判。
+   */
+  isDaemon?: (pid: number) => boolean | null;
+}
+
 /**
- * 尝试取锁。已有活进程持锁则返回 acquired:false；
- * 锁文件是上次崩溃留下的僵尸（进程已死）则直接接管。
+ * 尝试取锁。已有活着的采集进程持锁则返回 acquired:false。以下情况接管：
+ *   - 持锁进程已死（崩溃留下的僵尸锁）；
+ *   - 持锁 pid 活着但不是采集进程（pid 复用，isDaemon 判 false）；
+ *   - 锁文件心跳超过 staleMs 没更新（持锁进程卡死，或 pid 复用而查不到命令行）。
+ * 只看"pid 活不活"是 2026-12-26 起停采一整天的原因（见 LOCK_STALE_MS）。
  */
-export function acquireLock(lockPath: string, pid: number = process.pid): LockResult {
+export function acquireLock(lockPath: string, pid: number = process.pid, o: AcquireOpts = {}): LockResult {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
 
+  let tookOver: LockResult["tookOver"];
   if (fs.existsSync(lockPath)) {
     const raw = fs.readFileSync(lockPath, "utf8").trim();
     const held = Number.parseInt(raw, 10);
     if (isAlive(held) && held !== pid) {
-      return { acquired: false, heldBy: held, path: lockPath };
+      const age = (o.now ?? Date.now()) - fs.statSync(lockPath).mtimeMs;
+      if (o.isDaemon?.(held) === false) tookOver = { from: held, why: "pid-reused" };
+      else if (age > (o.staleMs ?? LOCK_STALE_MS)) tookOver = { from: held, why: "stale" };
+      else return { acquired: false, heldBy: held, path: lockPath };
     }
     // 陈旧锁：进程没了。直接覆盖，否则崩一次就再也起不来
   }
 
   fs.writeFileSync(lockPath, String(pid), "utf8");
-  return { acquired: true, path: lockPath };
+  return { acquired: true, path: lockPath, ...(tookOver ? { tookOver } : {}) };
+}
+
+/**
+ * 心跳：锁还是我的就摸一下 mtime 返回 "ok"；锁被别的 pid 写了返回 "lost"；锁文件没了返回 "missing"。
+ */
+export function touchLock(lockPath: string, pid: number = process.pid, now: number = Date.now()): "ok" | "lost" | "missing" {
+  let held: number;
+  try {
+    held = Number.parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+  } catch {
+    return "missing";
+  }
+  if (held !== pid) return "lost";
+  const t = new Date(now);
+  try { fs.utimesSync(lockPath, t, t); } catch { /* 摸不到下次再摸 */ }
+  return "ok";
+}
+
+/** 持锁 pid 活着且心跳新鲜 —— 设置页"采集在跑"用这个，不能只看 pid 活不活 */
+export function lockIsLive(lockPath: string, now: number = Date.now(), staleMs: number = LOCK_STALE_MS): boolean {
+  try {
+    const held = Number.parseInt(fs.readFileSync(lockPath, "utf8").trim(), 10);
+    return isAlive(held) && now - fs.statSync(lockPath).mtimeMs <= staleMs;
+  } catch {
+    return false;
+  }
 }
 
 /** 释放锁。只删自己写的那把，避免误删别人接管后的锁 */

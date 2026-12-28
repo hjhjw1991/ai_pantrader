@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type Database from "better-sqlite3";
 import { getConfig } from "@/lib/config";
-import { isAlive } from "@/lib/platform/singleton";
+import { lockIsLive } from "@/lib/platform/singleton";
 
 /**
  * 设置页需要的"系统外部事实"：采集守护进程在不在跑、各任务最近一次跑得怎样、数据目录有多大。
@@ -44,7 +44,7 @@ export function scheduleStatus(db: Database.Database | null): ScheduleStatus {
   ).all() as any[]).map(r => ({
     job: r.job, date: r.date, slot: r.slot, status: r.status, runner: r.runner, finishedAt: r.finished_at, error: r.error,
   }));
-  return { running: pid !== null && isAlive(pid), pid, lockPath, jobs };
+  return { running: pid !== null && lockIsLive(lockPath), pid, lockPath, jobs };
 }
 
 function statSize(p: string): number | null {
