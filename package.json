@@ -63,6 +63,7 @@
     "horizon:sweep": "tsx scripts/horizon_sweep.ts",
     "deploy:time-exit": "tsx scripts/deploy_time_exit.ts",
     "signal:report": "tsx scripts/signal_report.ts",
+    "research:report": "tsx scripts/research_report.ts",
     "reversal:replay": "tsx scripts/reversal_replay.ts",
     "bounce:filter": "tsx scripts/bounce_filter.ts",
     "edge:attr": "tsx scripts/edge_attribution.ts",
