@@ -14,7 +14,7 @@ import { defaultRegistry } from "@/lib/factors";
 import { createV2Engine, defaultSlotRegistry } from "@/lib/strategy/v2";
 import { DEFAULT_CONSTRAINTS } from "@/lib/contracts/backtest";
 import { isLateDecision, LATE_DECISION_NOTE, shanghaiTs, toShanghaiWall } from "@/lib/data/clock";
-import { DEFAULT_VARIANTS, type VariantDef } from "@/lib/shadow/variants";
+import { DEFAULT_VARIANTS, RETIRED_DEFAULT_IDS, type VariantDef } from "@/lib/shadow/variants";
 import { settleShadow, type ExitHook } from "@/lib/shadow/settle";
 import { resolveExitSlot, slotExitHook, legacyExitKey, outcomeMatchesExit, type ResolvedExit } from "@/lib/shadow/exit-slot";
 import { repairAdjFactorSeries } from "@/lib/factors/util";
@@ -100,6 +100,24 @@ export function retireVariant(db: Db, id: string, incumbent: string | null = nul
     "UPDATE shadow_variant SET status = 'retired', retired_at = ? WHERE id = ? AND status = 'active'"
   ).run(shanghaiTs(), id);
   if (r.changes === 0) throw new Error(`变体 ${id} 不存在或已退役`);
+}
+
+/**
+ * 把代码里已撤下（RETIRED_DEFAULT_IDS）但库里还 active 的变体标成 retired。
+ * 正式策略正在用的那套跳过（不能把在任者退掉）。返回实际退掉的 id。
+ */
+export function retireDefaults(
+  db: Db, incumbent: string | null, ids: readonly string[] = RETIRED_DEFAULT_IDS,
+): string[] {
+  const upd = db.prepare(
+    "UPDATE shadow_variant SET status = 'retired', retired_at = ? WHERE id = ? AND status = 'active'"
+  );
+  const done: string[] = [];
+  for (const id of ids) {
+    if (id === "baseline" || id === incumbent) continue;
+    if (upd.run(shanghaiTs(), id).changes > 0) done.push(id);
+  }
+  return done;
 }
 
 export function activeVariants(db: Db): ActiveVariant[] {

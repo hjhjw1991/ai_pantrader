@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { seedVariants, activeVariants, runShadowDay, settleShadowPending } from "@/lib/shadow/book";
-import { DEFAULT_VARIANTS } from "@/lib/shadow/variants";
+import { seedVariants, activeVariants, retireDefaults, runShadowDay, settleShadowPending } from "@/lib/shadow/book";
+import { DEFAULT_VARIANTS, RETIRED_DEFAULT_IDS } from "@/lib/shadow/variants";
 import { makeTempDb, insDaily, insSecurity, insCalendar, type TempDb } from "../pit/helpers";
 import { config } from "../strategy/helpers";
 
@@ -22,6 +22,21 @@ const opts = (engineFor: any, over: Record<string, unknown> = {}) => ({
 const rows = () => t.db.prepare("SELECT * FROM shadow_pred ORDER BY id").all() as any[];
 
 describe("变体登记", () => {
+  it("retireDefaults：收掉旧库里还 active 的撤下变体，跳过在任者与 baseline，幂等", () => {
+    seedVariants(t.db);
+    const ins = t.db.prepare(`INSERT INTO shadow_variant (id, name, slot_config, note, status, created_at)
+      VALUES (?, ?, '{}', '', 'active', '2026-01-01 00:00:00')`);
+    for (const id of RETIRED_DEFAULT_IDS) ins.run(id, id);
+    expect(RETIRED_DEFAULT_IDS.some(id => DEFAULT_VARIANTS.some(d => d.id === id))).toBe(false);
+    const done = retireDefaults(t.db, "sw+cycle+pricing", [...RETIRED_DEFAULT_IDS, "baseline"]);
+    expect(done.sort()).toEqual(RETIRED_DEFAULT_IDS.filter(i => i !== "sw+cycle+pricing").sort());
+    const active = activeVariants(t.db).map(v => v.id);
+    expect(active).toContain("baseline");
+    expect(active).toContain("sw+cycle+pricing");
+    expect(active).not.toContain("hm-guhai2");
+    expect(retireDefaults(t.db, null)).toEqual(["sw+cycle+pricing"]);
+    expect(retireDefaults(t.db, null)).toEqual([]);
+  });
   it("首次登记默认变体；再登记不覆盖已有定义（样本按 id 归因，定义不能被悄悄改）", () => {
     expect(seedVariants(t.db)).toBe(DEFAULT_VARIANTS.length);
     t.db.prepare("UPDATE shadow_variant SET slot_config = '{\"x\":1}' WHERE id = 'pricing'").run();

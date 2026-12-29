@@ -4,7 +4,9 @@ import { readStrategyConfig } from "@/lib/ui/adapters/strategy";
 import { todaySignalCard } from "@/lib/ui/adapters/engines";
 import { pushNotification } from "@/lib/ui/notify";
 import { recordPlan, type RecordPlanResult } from "@/lib/plan/record";
-import { seedVariants, runShadowDay, type ShadowDayResult } from "@/lib/shadow/book";
+import { retireDefaults, seedVariants, runShadowDay, type ShadowDayResult } from "@/lib/shadow/book";
+import { incumbentOf } from "@/lib/shadow/switch";
+import { canonicalJson } from "@/lib/backtest/hash";
 import { sectorMap } from "@/lib/ui/queries";
 
 /**
@@ -106,6 +108,8 @@ export async function runPreopenPlan(db: Db): Promise<PreopenPlan> {
     ).get(today) as { date: string } | undefined)?.date;
     if (base !== undefined) {
       seedVariants(db);
+      const retired = retireDefaults(db, incumbentOf(db, canonicalJson(cfg.config.槽位 ?? {})));
+      if (retired.length > 0) console.log(`[影子盘] 已退役：${retired.join("、")}`);
       const sm = sectorMap(db);
       shadow = runShadowDay(db, {
         decidedOn: today, baseDate: base, asOf: card.ts, phase: out.phase, config: cfg.config, source: "live",

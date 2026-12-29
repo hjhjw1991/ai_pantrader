@@ -323,17 +323,17 @@ describe("切换流程", () => {
     seedLive(t.db, "baseline", days, -3);
     seedLive(t.db, "pricing", days, -1);
     seedLive(t.db, "cycle", days, 1);
-    seedLive(t.db, "cycle+pricing", days, 3);
-    // 第一轮：t 最高的是 cycle+pricing 对 baseline —— 一次只换一套，取最好的
+    seedLive(t.db, "cycle-hot+pricing", days, 3);
+    // 第一轮：t 最高的是 cycle-hot+pricing 对 baseline —— 一次只换一套，取最好的
     const r1 = runSwitchCycle(t.db, o()) as any;
-    expect(r1.variant).toBe("cycle+pricing");
+    expect(r1.variant).toBe("cycle-hot+pricing");
     rejectSwitch(t.db, r1.id, "先不要", "2026-02-10 22:31:00");
     // 被否决的进冷却；下一个是 cycle
     const r2 = runSwitchCycle(t.db, o()) as any;
     expect(r2).toMatchObject({ action: "proposed", variant: "cycle" });
     approveSwitch(t.db, r2.id, "human", o());
     expect(autoSwitchAllowed(t.db)).toBe(false);
-    // cycle+pricing 还在冷却期（否决之后没有新样本），不会挡路
+    // cycle-hot+pricing 还在冷却期（否决之后没有新样本），不会挡路
     addVariant(t.db, { id: "hot", name: "高潮进攻", slots: { 择时器: { 用: "五段状态机", 参数: { 阶段档位: { 高潮: "进攻" } } } }, note: "" });
     seedLive(t.db, "hot", days, 5);
     const r3 = runSwitchCycle(t.db, o()) as any;
