@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeTempDb, type TempDb } from "../pit/helpers";
-import { buildResearchReport, shouldWrite, writeResearchReport, type ReportSlot } from "@/lib/research/daily-report";
+import { buildResearchReport, nightJobRunning, shouldWrite, writeResearchReport, type ReportSlot } from "@/lib/research/daily-report";
 
 describe("shouldWrite", () => {
   const none = new Set<ReportSlot>();
@@ -24,11 +24,31 @@ describe("shouldWrite", () => {
     expect(shouldWrite("23:00", new Set<ReportSlot>(["post"]))).toBe("night");
     expect(shouldWrite("23:30", new Set<ReportSlot>(["post", "night"]))).toBeNull();
   });
+  it("夜间任务还在跑就等它，23:50 兜底照写", () => {
+    const post = new Set<ReportSlot>(["post"]);
+    expect(shouldWrite("23:00", post, true)).toBeNull();
+    expect(shouldWrite("23:49", post, true)).toBeNull();
+    expect(shouldWrite("23:50", post, true)).toBe("night");
+    expect(shouldWrite("23:05", post, false)).toBe("night");
+  });
 });
 
 describe("研究报告", () => {
   let t: TempDb | null = null;
   afterEach(() => { t?.close(); t = null; });
+
+  it("nightJobRunning 只认今天 night 的 running", () => {
+    t = makeTempDb();
+    const ins = t.db.prepare(`INSERT INTO job_run (date, job, slot, status) VALUES (?, ?, '22:00', ?)`);
+    expect(nightJobRunning(t.db, "2026-12-29")).toBe(false);
+    ins.run("2026-12-29", "night", "done");
+    expect(nightJobRunning(t.db, "2026-12-29")).toBe(false);
+    ins.run("2026-12-28", "night", "running");
+    ins.run("2026-12-29", "close", "running");
+    expect(nightJobRunning(t.db, "2026-12-29")).toBe(false);
+    t.db.prepare(`UPDATE job_run SET status='running' WHERE date='2026-12-29' AND job='night'`).run();
+    expect(nightJobRunning(t.db, "2026-12-29")).toBe(true);
+  });
 
   it("空库也能出完整报告：每节都在，不抛", () => {
     t = makeTempDb();

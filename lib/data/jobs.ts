@@ -703,22 +703,8 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
       }
 
       /**
-       * 历史估值回补（2022 年起，选股擂台的低估值 / 小市值要用）。
-       * 单日约 3.5 秒，每晚最多 20 分钟（约 300 天），从近往远补，3~4 晚补完；补齐后每晚只剩实时快照漏掉的个别天，几乎零请求。
-       */
-      try {
-        const v = await backfillValuationHistory(db, clients.eastmoney, {
-          from: "2022-01-01", to: date, budgetMs: 20 * 60_000,
-        });
-        stats.valuationHistDates = v.dates;
-        stats.valuationHistFailed = v.failed;
-        stats.valuationHistRemaining = v.remaining;
-      } catch (e) {
-        console.error(`[night] 历史估值回补失败：${(e as Error).message}`);
-      }
-
-      /**
-       * 业绩预告。第一次从 2022 年起回补（约 50 页，1 分钟内），之后每晚重拉近 30 天
+       * 业绩预告。第一次从 2022 年起回补（约 50 页，1 分钟内），排在估值回补前面：
+       * 估值首轮要吃满 20 分钟预算，排后面会让 23:00 的夜报赶不上它。之后每晚重拉近 30 天
        * （东财偶尔晚几天才补录，INSERT OR REPLACE 幂等）。
        */
       try {
@@ -732,6 +718,21 @@ export async function runJob(name: JobName, deps: JobDeps): Promise<JobResult> {
         const msg = (e as Error).message;
         console.error(`[night] 业绩预告失败：${msg}`);
         recordGap(db, date, clients.eastmoney.source, "earnings_forecast", `业绩预告抛错：${msg}`, true);
+      }
+
+      /**
+       * 历史估值回补（2022 年起，选股擂台的低估值 / 小市值要用）。
+       * 单日约 3.5 秒，每晚最多 20 分钟（约 300 天），从近往远补，3~4 晚补完；补齐后每晚只剩实时快照漏掉的个别天，几乎零请求。
+       */
+      try {
+        const v = await backfillValuationHistory(db, clients.eastmoney, {
+          from: "2022-01-01", to: date, budgetMs: 20 * 60_000,
+        });
+        stats.valuationHistDates = v.dates;
+        stats.valuationHistFailed = v.failed;
+        stats.valuationHistRemaining = v.remaining;
+      } catch (e) {
+        console.error(`[night] 历史估值回补失败：${(e as Error).message}`);
       }
 
 

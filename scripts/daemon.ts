@@ -27,7 +27,7 @@ import { shanghaiTs } from "@/lib/data/clock";
 import { repairTrailingAdjFactors } from "@/lib/data/collectors/daily";
 import { openDb } from "@/lib/db";
 import { runMigrations } from "@/lib/db/migrate";
-import { shouldWrite, writeResearchReport, type ReportSlot } from "@/lib/research/daily-report";
+import { nightJobRunning, shouldWrite, writeResearchReport, type ReportSlot } from "@/lib/research/daily-report";
 import { startAutostart, stopAutostart } from "@/lib/data/autostart";
 import {
   detachedSpawnSpec, handoverTo, readLockPid, startFreshnessGuard, watchSuccessor, WATCH_MS,
@@ -109,7 +109,15 @@ function maybeWriteReport(): void {
   const ts = shanghaiTs();
   const day = ts.slice(0, 10);
   if (reportWritten.day !== day) { reportWritten.day = day; reportWritten.slots = new Set(); }
-  const slot = shouldWrite(ts.slice(11, 16), reportWritten.slots);
+  const hm = ts.slice(11, 16);
+  let nightBusy = false;
+  if (hm >= "23:00" && !reportWritten.slots.has("night")) {
+    try {
+      const db = openDb(getConfig().dbPath);
+      try { nightBusy = nightJobRunning(db, day); } finally { db.close(); }
+    } catch { /* 查不到就当没在跑，照常写 */ }
+  }
+  const slot = shouldWrite(hm, reportWritten.slots, nightBusy);
   if (slot === null) return;
   reportWritten.slots.add(slot);   // 先记上：出错也不在这一档反复重试
   try {

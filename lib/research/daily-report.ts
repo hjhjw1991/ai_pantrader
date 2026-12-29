@@ -9,7 +9,7 @@
  * 守护进程同时管着 15 秒一拍的快照采集，盘中卡十几秒会漏拍。
  *   - 非交易时段启动：先写一份（看到的是截至昨天的数据）；
  *   - 每天收盘后（15:10 起）写一份：今天的提醒、今天的快照都在里面；
- *   - 23:00（22:00 夜间任务落完日线之后）再写一份：T+k 结算用的是日线收盘，此时才最全。
+ *   - 23:00 起、22:00 夜间任务跑完后再写一份（最晚 23:50）：T+k 结算用的是日线收盘，此时才最全。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -26,13 +26,32 @@ import { runTrendPool } from "@/lib/research/trend-pool";
 /** 报告分几档：一天里每档最多写一次 */
 export type ReportSlot = "pre" | "post" | "night";
 
+/** 夜间任务还没跑完时，night 档最晚等到这里 */
+export const NIGHT_REPORT_DEADLINE = "23:50";
+
+/** 今天的 22:00 夜间任务是否还在跑（job_run 认领了、未落结果） */
+export function nightJobRunning(db: Db, day: string): boolean {
+  return db.prepare(
+    `SELECT 1 FROM job_run WHERE date = ? AND job = 'night' AND status = 'running' LIMIT 1`
+  ).get(day) !== undefined;
+}
+
 /**
  * 给定上海挂钟时间与今天已写过的档位，返回现在该写哪一档（null = 不写）。
  * 盘中（09:15–15:10）一律不写。
  */
-export function shouldWrite(hm: string, written: ReadonlySet<ReportSlot>): ReportSlot | null {
+export function shouldWrite(
+  hm: string, written: ReadonlySet<ReportSlot>, nightJobRunning = false,
+): ReportSlot | null {
   if (hm >= "09:15" && hm < "15:10") return null;
-  if (hm >= "23:00") return written.has("night") ? null : "night";
+  if (hm >= "23:00") {
+    if (written.has("night")) return null;
+    // 22:00 夜间任务（日线 ~40 分钟 + 估值回补 ≤20 分钟 + 业绩预告…）常常跑过 23:00，
+    // 抢先写会漏掉它刚落的数据（2026-12-29 业绩预告整节为空就是这样）。等它跑完；
+    // 23:50 兜底照写，免得任务卡死时这一档整晚没报告。
+    if (nightJobRunning && hm < NIGHT_REPORT_DEADLINE) return null;
+    return "night";
+  }
   if (hm >= "15:10") return written.has("post") ? null : "post";
   // 开盘前：今天任何一档写过都不必再写
   return written.size > 0 ? null : "pre";
