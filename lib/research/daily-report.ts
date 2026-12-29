@@ -16,12 +16,10 @@ import path from "node:path";
 import type { Db } from "@/lib/db";
 import { shanghaiTs } from "@/lib/data/clock";
 import { runSignalReport } from "@/lib/research/signal-report";
-import { runBounceFilter } from "@/lib/research/bounce-filter";
 import { runEdgeAttribution } from "@/lib/research/edge-attribution";
 import { runIntradayEntry } from "@/lib/research/intraday-entry";
 import { runPickArena } from "@/lib/research/pick-arena";
 import { runPmScreen } from "@/lib/research/pm-screen";
-import { runTrendPool } from "@/lib/research/trend-pool";
 
 /** 报告分几档：一天里每档最多写一次 */
 export type ReportSlot = "pre" | "post" | "night";
@@ -110,15 +108,16 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
     `候潮 每日研究报告 ${day}（档位 ${slot}，生成于 ${ts.slice(0, 19)}）`,
     "把这个文件整份发给分析的人即可。各节互不依赖，一节出错不影响其他节。",
   ];
+  // 2026-12-30 撤下两节（命令仍可手动跑）：
+  //   trend:pool —— 1061 天重放每一层 T+3/5/10 都显著跑输，结论已定，不接进选股；
+  //   bounce:filter —— 命中仅 96 条，两段方向相反，测不出东西。
   section(lines, "数据底子", out => dataHealth(db, day, out));
   section(lines, "今日提醒清单（决策日志）", out => todaysAlerts(db, day, out));
   section(lines, "提醒对账 + 生效参数（signal:report --settle）", out => runSignalReport(db, out, { settle: true }));
-  section(lines, "反抽别追 × 影子盘推荐（bounce:filter）", out => runBounceFilter(db, out));
   section(lines, "选股擂台：多个选股思路同口径比（pick:arena）", out => runPickArena(db, out));
   section(lines, "14:30 盘中选股擂台（pm:screen）", out => runPmScreen(db, out));
   section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   section(lines, "按 10:40 / 14:30 买卖重算推荐（intraday:entry）", out => runIntradayEntry(db, out));
-  section(lines, "趋势票池 + 由股反推板块（trend:pool）", out => runTrendPool(db, out));
   return lines.join("\n") + "\n";
 }
 
