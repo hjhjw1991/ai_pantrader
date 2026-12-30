@@ -247,8 +247,8 @@ export function listPickRuns(db: Db, limit = 50): PickRunRow[] {
   if (!hasTable(db, "pick_run")) return [];
   return (db.prepare(
     `SELECT id, created_at, as_of, method, rule_version, n_sectors, n_stocks, summary
-       FROM pick_run ORDER BY id DESC LIMIT ?`
-  ).all(limit) as Array<Record<string, unknown>>).map(r => ({
+       FROM pick_run WHERE method = ? ORDER BY id DESC LIMIT ?`
+  ).all(PICK_METHOD, limit) as Array<Record<string, unknown>>).map(r => ({
     id: Number(r.id), createdAt: String(r.created_at), asOf: String(r.as_of), method: String(r.method),
     ruleVersion: String(r.rule_version), nSectors: Number(r.n_sectors), nStocks: Number(r.n_stocks),
     summary: (r.summary as string | null) ?? null,
@@ -258,7 +258,7 @@ export function listPickRuns(db: Db, limit = 50): PickRunRow[] {
 export function readPickRun(db: Db, id: number): (PickRunRow & { result: PickResult }) | null {
   if (!hasTable(db, "pick_run")) return null;
   const r = db.prepare(`SELECT * FROM pick_run WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
-  if (!r) return null;
+  if (!r || r.method !== PICK_METHOD) return null;   // 多思路快照（method = arena）不走这里
   let result: PickResult;
   try { result = JSON.parse(String(r.result_json)) as PickResult; } catch { return null; }
   return {

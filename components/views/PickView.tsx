@@ -3,6 +3,7 @@ import { NoDatabase } from "@/components/EmptyState";
 import { Panel, Tag } from "@/components/Panel";
 import { PickChartLink } from "@/components/pick/PickChartLink";
 import { PickRunButton } from "@/components/pick/PickRunButton";
+import { ArenaPicks } from "@/components/pick/ArenaPicks";
 import { dbUnavailable, readDb } from "@/lib/ui/db";
 import {
   listPickRuns, performanceSince, readPickRun, type PickResult, type PickStock,
@@ -10,8 +11,8 @@ import {
 import { RULE } from "@/lib/research/trend-pool";
 
 /**
- * 选股抽屉：按「趋势票池 + 由股反推板块」从全市场选候选行业与个股。
- * 上：按钮 + 本次结果（漏斗 → 候选行业 → 个股，每只票逐条理由）；下：历史选股与后来的表现。
+ * 选股抽屉。最上：多思路选股（选股擂台各思路最新名单，见 ArenaPicks）；
+ * 其下：按「趋势票池 + 由股反推板块」从全市场选候选行业与个股 —— 按钮 + 本次结果（漏斗 → 候选行业 → 个股，每只票逐条理由）；下：历史选股与后来的表现。
  */
 
 const pct = (x: number | null | undefined, d = 1) =>
@@ -94,7 +95,9 @@ export default function PickView({ run }: { run?: string | string[] }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <Panel title="选股" hint="趋势票池 + 由股反推板块（据抖音「背个竹筐」复盘法编码）">
+      <ArenaPicks db={db} />
+
+      <Panel title="趋势票池选股" hint="趋势票池 + 由股反推板块（据抖音「背个竹筐」复盘法编码）">
         <div className="flex flex-col gap-2">
           <PickRunButton asOfHint={latestDay} />
           {/* 2026-12-23 研究报告的结论；之后若有一层转正且过检验，再改这段 */}

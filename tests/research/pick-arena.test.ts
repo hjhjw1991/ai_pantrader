@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { makeTempDb, type TempDb } from "../pit/helpers";
 import { bonferroniT, buyable, holdReturn, normInv, runPickArena, type Idea } from "@/lib/research/pick-arena";
 import type { Bar } from "@/lib/research/edge-attribution";
+import { latestArenaSnapshot, saveArenaSnapshot } from "@/lib/pick/arena-pick";
+import { listPickRuns, readPickRun } from "@/lib/pick/trend-pick";
 
 const bar = (date: string, o: number, h: number, l: number, c: number): Bar => ({ date, o, h, l, c, vol: 1 });
 
@@ -70,6 +72,34 @@ describe("runPickArena", () => {
     // 立案标记：2024-12-20 起到数据末尾的交易日（只算可选范围里的 000001）
     const flagged = days.filter(d => d >= "2024-12-20").length;
     expect(text).toMatch(new RegExp(`立案\\s+${flagged} 票日`));
+  });
+  it("返回最新收盘日快照：各思路排雷后名单 + 被剔掉的票带标签 + 主口径成绩；存进 pick_run 同日覆盖、不混进趋势票池历史", () => {
+    const { db, days } = seed();
+    const last = days[days.length - 1];
+    // 600001 最新一天处在减持窗口 → 被排雷剔掉
+    db.prepare(`INSERT INTO reduction_plan (code, actor, direction, start_date, end_date, first_seen) VALUES ('600001', '大股东', '减持', ?, ?, ?)`).run(days[days.length - 3], last, days[days.length - 3]);
+    const top2: Idea = { id: "top2", name: "前两只", why: "按代码挑", score: f => (["000001", "600001", "600002"].includes(f.code) ? Number(f.code.slice(-1)) + 1 : null),
+      fmt: x => `分 ${x}` };
+    const snap = runPickArena(db, () => {}, { ideas: [only("000001"), top2], top: 2 })!;
+    expect(snap.asOf).toBe(last);
+    const a = snap.ideas.find(i => i.id === "000001")!;
+    expect(a.verdict).toBe("过线");
+    expect(a.test.mean).toBeCloseTo(2.54, 1);
+    expect(a.picks.map(p => p.code)).toEqual(["000001"]);
+    const b = snap.ideas.find(i => i.id === "top2")!;
+    // 原始前 2：600002(3)、600001(2)；600001 被排 → 排雷后 600002、000001
+    expect(b.picks).toEqual([{ code: "600002", score: 3, basis: "分 3" }, { code: "000001", score: 2, basis: "分 2" }]);
+    expect(b.dropped).toEqual([{ code: "600001", tags: ["减持"] }]);
+
+    saveArenaSnapshot(db, snap, "2026-12-30 23:10:00");
+    saveArenaSnapshot(db, snap, "2026-12-30 23:20:00");
+    expect((db.prepare(`SELECT COUNT(*) n FROM pick_run WHERE method = 'arena'`).get() as { n: number }).n).toBe(1);
+    const got = latestArenaSnapshot(db)!;
+    expect(got.createdAt).toBe("2026-12-30 23:20:00");
+    expect(got.snap.ideas[1].picks[0].code).toBe(snap.ideas[1].picks[0].code);
+    const id = (db.prepare(`SELECT id FROM pick_run WHERE method = 'arena'`).get() as { id: number }).id;
+    expect(listPickRuns(db)).toEqual([]);
+    expect(readPickRun(db, id)).toBeNull();
   });
   it("业绩预告：预增在公告后 7 个自然日内给分（扭亏无增幅按 100，封顶 500）；首亏 30 天内标「预亏」", () => {
     const { db, days } = seed();

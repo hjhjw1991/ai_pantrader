@@ -19,6 +19,7 @@ import { runSignalReport } from "@/lib/research/signal-report";
 import { runEdgeAttribution } from "@/lib/research/edge-attribution";
 import { runIntradayEntry } from "@/lib/research/intraday-entry";
 import { runPickArena } from "@/lib/research/pick-arena";
+import { saveArenaSnapshot } from "@/lib/pick/arena-pick";
 import { runPmScreen } from "@/lib/research/pm-screen";
 
 /** 报告分几档：一天里每档最多写一次 */
@@ -114,7 +115,13 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
   section(lines, "数据底子", out => dataHealth(db, day, out));
   section(lines, "今日提醒清单（决策日志）", out => todaysAlerts(db, day, out));
   section(lines, "提醒对账 + 生效参数（signal:report --settle）", out => runSignalReport(db, out, { settle: true }));
-  section(lines, "选股擂台：多个选股思路同口径比（pick:arena）", out => runPickArena(db, out));
+  section(lines, "选股擂台：多个选股思路同口径比（pick:arena）", out => {
+    const snap = runPickArena(db, out);
+    // 顺手把最新一天各思路的名单存给选股页（lib/pick/arena-pick.ts）；存不了不影响报告
+    if (snap !== null) {
+      try { saveArenaSnapshot(db, snap, shanghaiTs()); } catch (e) { out(`（选股页名单没存上：${(e as Error).message}）`); }
+    }
+  });
   section(lines, "14:30 盘中选股擂台（pm:screen）", out => runPmScreen(db, out));
   section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   section(lines, "按 10:40 / 14:30 买卖重算推荐（intraday:entry）", out => runIntradayEntry(db, out));

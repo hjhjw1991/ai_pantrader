@@ -89,34 +89,43 @@ export interface Idea {
   score: (f: Feat) => number | null;
   /** 对照组：不参与过线判定的门槛校正 */
   control?: boolean;
+  /** 把分数还原成人看得懂的依据（选股页展示用），如「5 日 −12.3%」 */
+  fmt?: (score: number) => string;
 }
 
+const sp = (x: number, d = 1) => `${x >= 0 ? "+" : ""}${x.toFixed(d)}%`;
+
 export const IDEAS: readonly Idea[] = [
-  { id: "rev5", name: "短期反转", why: "近 5 日跌得最多；与现行追强方向相反", score: f => (f.ret5 === null ? null : -f.ret5) },
-  { id: "rev20", name: "超跌 20 日", why: "近 20 日跌得最多", score: f => (f.ret20 === null ? null : -f.ret20) },
-  { id: "lowvol", name: "低波动", why: "20 日日收益波动最小", score: f => (f.std20 === null ? null : -f.std20) },
+  { id: "rev5", name: "短期反转", why: "近 5 日跌得最多；与现行追强方向相反", score: f => (f.ret5 === null ? null : -f.ret5) , fmt: s => `5 日 ${sp(-s)}` },
+  { id: "rev20", name: "超跌 20 日", why: "近 20 日跌得最多", score: f => (f.ret20 === null ? null : -f.ret20) , fmt: s => `20 日 ${sp(-s)}` },
+  { id: "lowvol", name: "低波动", why: "20 日日收益波动最小", score: f => (f.std20 === null ? null : -f.std20) , fmt: s => `日波动 ${(-s).toFixed(2)}%` },
   { id: "lowturn", name: "低换手", why: "20 日均成交额 / 流通市值最低", score: f =>
-      (f.amt20 === null || f.floatCap === null || !(f.floatCap > 0) ? null : -f.amt20 / f.floatCap) },
-  { id: "small", name: "小市值", why: "流通市值最小（已剔流动性太差的）", score: f => (f.floatCap === null ? null : -f.floatCap) },
+      (f.amt20 === null || f.floatCap === null || !(f.floatCap > 0) ? null : -f.amt20 / f.floatCap),
+    fmt: s => `日换手 ${(-s * 100).toFixed(2)}%` },
+  { id: "small", name: "小市值", why: "流通市值最小（已剔流动性太差的）", score: f => (f.floatCap === null ? null : -f.floatCap) , fmt: s => `流通 ${(-s / 1e8).toFixed(1)} 亿` },
   { id: "value", name: "低估值", why: "市净率最低，且市盈率为正（盈利）", score: f =>
-      (f.pb === null || f.pe === null || !(f.pb > 0) || !(f.pe > 0) ? null : -f.pb) },
+      (f.pb === null || f.pe === null || !(f.pb > 0) || !(f.pe > 0) ? null : -f.pb),
+    fmt: s => `PB ${(-s).toFixed(2)}` },
   { id: "pullback", name: "缩量回踩 20 日线", why: "20 日线在 60 日线上且向上，收盘离 20 日线 0~3%，5 日量 < 0.8 × 20 日量",
     score: f => {
       if (f.ma20 === null || f.ma20prev === null || f.ma60 === null || f.vr === null) return null;
       const gap = (f.c / f.ma20 - 1) * 100;
       if (!(f.ma20 > f.ma60 && f.ma20 > f.ma20prev && gap >= 0 && gap <= 3 && f.vr < 0.8)) return null;
       return -gap;
-    } },
-  { id: "mom", name: "中期动量", why: "过去 120 日到 20 日前的涨幅最大（剔除最近一个月）", score: f => f.mom },
-  { id: "margin", name: "融资加仓", why: "融资余额 5 日增幅最大（只看两融标的）", score: f => f.marginChg },
+    }, fmt: s => `离 20 日线 ${(-s).toFixed(1)}%` },
+  { id: "mom", name: "中期动量", why: "过去 120 日到 20 日前的涨幅最大（剔除最近一个月）", score: f => f.mom , fmt: s => `中期 ${sp(s)}` },
+  { id: "margin", name: "融资加仓", why: "融资余额 5 日增幅最大（只看两融标的）", score: f => f.marginChg , fmt: s => `融资 5 日 ${sp(s)}` },
   { id: "inst", name: "龙虎榜机构净买", why: "当天上榜且机构专用席位净买入，按占成交额排", score: f =>
-      (f.instNet === null || !(f.instNet > 0) ? null : f.instNet) },
+      (f.instNet === null || !(f.instNet > 0) ? null : f.instNet),
+    fmt: s => `机构净买占成交 ${(s * 100).toFixed(1)}%` },
   { id: "indlag", name: "强势行业里的低位票", why: "申万一级 20 日涨幅前 3 的行业里，自身 20 日涨幅最小的", score: f =>
-      (!f.indTop || f.ret20 === null ? null : -f.ret20) },
-  { id: "earn", name: "业绩预增", why: "近 5 个交易日公告预增 / 扭亏，按净利润增幅下限排（公告后漂移）", score: f => f.fcAmp },
-  { id: "chase", name: "追强（对照）", why: "近 5 日涨得最多 —— 现行推荐的风格", score: f => f.ret5, control: true },
+      (!f.indTop || f.ret20 === null ? null : -f.ret20),
+    fmt: s => `20 日 ${sp(-s)}` },
+  { id: "earn", name: "业绩预增", why: "近 5 个交易日公告预增 / 扭亏，按净利润增幅下限排（公告后漂移）", score: f => f.fcAmp , fmt: s => `预增下限 ${s.toFixed(0)}%` },
+  { id: "chase", name: "追强（对照）", why: "近 5 日涨得最多 —— 现行推荐的风格", score: f => f.ret5, control: true , fmt: s => `5 日 ${sp(s)}` },
   { id: "trend", name: "趋势票池（对照）", why: "trend:pool ① 备胎，离 20 日线最近的优先", score: f =>
-      (!f.trendCand || f.aboveMa20 === null ? null : -f.aboveMa20), control: true },
+      (!f.trendCand || f.aboveMa20 === null ? null : -f.aboveMa20), control: true,
+    fmt: s => `离 20 日线 ${(-s).toFixed(1)}%` },
 ];
 
 /** 标准正态分位数（Acklam 近似），用来按思路个数算 Bonferroni 门槛 */
@@ -159,6 +168,7 @@ export function holdReturn(code: string, bars: readonly Bar[], i: number, k: num
 }
 
 interface PickRow {
+  code: string;
   score: number;
   /** [entry][hold 下标] 原始收益 */
   ret: Record<Entry, Array<number | null>>;
@@ -197,6 +207,26 @@ const FC_GOOD = new Set(["预增", "略增", "扭亏"]);
 const FC_BAD = new Set(["首亏", "增亏", "预减"]);
 const FC_GOOD_DAYS = 7, FC_BAD_DAYS = 30;
 
+/** 最新一个交易日每个思路选出的票 + 该思路的历史成绩（选股页「多思路选股」读这个） */
+export interface ArenaSnapshot {
+  asOf: string;
+  /** 过线门槛（Bonferroni t） */
+  tCrit: number;
+  mainHold: number;
+  ideas: Array<{
+    id: string; name: string; why: string; control: boolean;
+    verdict: "过线" | "接近" | "对照" | "";
+    /** 主口径（尾盘买、持有 mainHold 天）超额：训练段 / 验证段 / 排雷后验证段 */
+    train: { mean: number | null; t: number | null; nDays: number };
+    test: { mean: number | null; t: number | null; nDays: number };
+    testClean: { mean: number | null; t: number | null; nDays: number };
+    /** 排雷后、分数从高到低 */
+    picks: Array<{ code: string; score: number; basis: string }>;
+    /** 原本进前 N、因排雷被剔掉的票 */
+    dropped: Array<{ code: string; tags: string[] }>;
+  }>;
+}
+
 export interface ArenaOpts {
   cost?: number; top?: number; ideas?: readonly Idea[];
   /** 测试用：模拟库的成交量量级小，放宽流动性门槛 */
@@ -225,7 +255,7 @@ export function stChecker(db: Db): (code: string, d: string) => boolean {
   };
 }
 
-export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpts = {}): void {
+export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpts = {}): ArenaSnapshot | null {
   const t0 = Date.now();
   const COST = opts.cost ?? 0.15;
   const TOP = opts.top ?? 10;
@@ -236,7 +266,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     .all() as Array<{ date: string; n: number }>;
   const maxN = dayCounts.reduce((m, r) => Math.max(m, r.n), 0);
   const days = dayCounts.filter(r => r.n >= maxN / 2).map(r => r.date);
-  if (days.length === 0) { out("没有日线"); return; }
+  if (days.length === 0) { out("没有日线"); return null; }
   const dayIdx = new Map(days.map((d, i) => [d, i]));
   const D = days.length;
 
@@ -366,6 +396,8 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
   const books = ideas.map(() => ({ raw: Array.from({ length: D }, () => new TopN(TOP)), clean: Array.from({ length: D }, () => new TopN(TOP)) }));
   const riskObs = new Map<RiskTag, Array<{ di: number; ret: Array<number | null> }>>(RISK_TAGS.map(t => [t, []]));
   let universeDays = 0;
+  /** 最后一天被排雷标记的票 → 标签（选股页列出被剔掉的） */
+  const lastTags = new Map<string, string[]>();
 
   const f: Feat = {
     code: "", c: 0, ret5: null, ret20: null, mom: null, std20: null, ma20: null, ma20prev: null, ma60: null,
@@ -451,11 +483,12 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
       f.fcAmp = fcAmpOf(code, d);
 
       const tags = riskTags(code, d);
+      if (di === D - 1 && tags.length > 0) lastTags.set(code, tags);
       for (const t of tags) riskObs.get(t)!.push({ di, ret: ret.pm });
       ideas.forEach((idea, ii) => {
         const s = idea.score(f);
         if (s === null || !Number.isFinite(s)) return;
-        const row: PickRow = { score: s, ret };
+        const row: PickRow = { code, score: s, ret };
         books[ii].raw[di].offer(row);
         if (tags.length === 0) books[ii].clean[di].offer(row);
       });
@@ -499,11 +532,24 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     return (b.h.second.mean ?? -1e9) - (a.h.second.mean ?? -1e9);
   });
   const passed: string[] = [];
-  for (const { idea, h, hc } of ranked) {
+  const stat = (x: ClusteredStat) => ({ mean: x.mean, t: x.t, nDays: x.nDays });
+  const snapshot: ArenaSnapshot = { asOf: days[D - 1], tCrit, mainHold: MAIN_HOLD, ideas: [] };
+  for (const { idea, ii, h, hc } of ranked) {
     const ok = (s: typeof h) => s.first.mean !== null && s.first.mean > 0 && s.second.t !== null && s.second.t >= tCrit;
     const near = (s: typeof h) => s.first.mean !== null && s.first.mean > 0 && s.second.t !== null && s.second.t >= 2;
     const verdict = idea.control ? "对照" : ok(h) || ok(hc) ? "过线" : near(h) || near(hc) ? "接近（t≥2）" : "";
     if (verdict === "过线") passed.push(idea.name);
+    const fmt = idea.fmt ?? ((x: number) => x.toFixed(2));
+    const clean = [...books[ii].clean[D - 1].rows].sort((a, b) => b.score - a.score);
+    const cleanCodes = new Set(clean.map(r => r.code));
+    snapshot.ideas.push({
+      id: idea.id, name: idea.name, why: idea.why, control: idea.control === true,
+      verdict: verdict === "接近（t≥2）" ? "接近" : verdict,
+      train: stat(h.first), test: stat(h.second), testClean: stat(hc.second),
+      picks: clean.map(r => ({ code: r.code, score: r.score, basis: fmt(r.score) })),
+      dropped: [...books[ii].raw[D - 1].rows].sort((a, b) => b.score - a.score)
+        .filter(r => !cleanCodes.has(r.code)).map(r => ({ code: r.code, tags: lastTags.get(r.code) ?? [] })),
+    });
     out(`  ${padW(idea.name, 22)}${padW(String(h.all.nDays), 6)}${padW(cell(h.first), 16)}${padW(cell(h.second), 16)}${padW(cell(hc.second), 16)}${verdict}`);
   }
 
@@ -536,4 +582,5 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     `排雷那节为负且 t 显著，说明剔除这些票本身有用；「排雷后验证段」比原始好，说明该叠加到选股上。` +
     `\n  目前过线：${passed.length ? passed.join("、") : "无"}`
   );
+  return snapshot;
 }
