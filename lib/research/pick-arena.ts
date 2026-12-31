@@ -20,7 +20,7 @@
  *
  * 排雷（用户 2026-12-24：加上半年内财务造假这类信息）：
  *   公司本身 180 天内被立案 / 处罚 / 年报非标审计（risk_event）；未来 30 天有占流通股 ≥5% 的解禁；
- *   正处在已披露的减持计划窗口里；30 天内发过业绩预告且是首亏 / 增亏 / 预减（2026-12-25 加）。每个思路另报「先排雷再取前 N」的结果，
+ *   正处在已披露的减持计划窗口里。30 天内预告首亏 / 增亏 / 预减（「预亏」，2026-12-25 加）2026-12-31 起只观察不剔 —— 被标记的票之后反而跑赢。每个思路另报「先排雷再取前 N」的结果，
  *   另有一节单看被标记的票之后跑输多少 —— 排雷本身值不值，用数据说话。
  *
  * 只读，不写库。
@@ -74,11 +74,10 @@ export interface Feat {
   trendCand: boolean;
   aboveMa20: number | null;
   /**
-   * 近 7 个自然日（约 5 个交易日）内公告的业绩预告里，预增 / 略增 / 扭亏的净利润同比增幅下限（%），
-   * 取最大的一份；扭亏没有增幅的按 100 算，封顶 500。没有这类公告 = null。
+   * 距最近一份利空业绩预告（首亏 / 增亏 / 预减）过了几个自然日（公告当天 = 0），只看 30 天内；没有 = null。
    * 公告日当晚就知道，次日买：不偷看。
    */
-  fcAmp: number | null;
+  fcBadDays: number | null;
 }
 
 export interface Idea {
@@ -121,7 +120,14 @@ export const IDEAS: readonly Idea[] = [
   { id: "indlag", name: "强势行业里的低位票", why: "申万一级 20 日涨幅前 3 的行业里，自身 20 日涨幅最小的", score: f =>
       (!f.indTop || f.ret20 === null ? null : -f.ret20),
     fmt: s => `20 日 ${sp(-s)}` },
-  { id: "earn", name: "业绩预增", why: "近 5 个交易日公告预增 / 扭亏，按净利润增幅下限排（公告后漂移）", score: f => f.fcAmp , fmt: s => `预增下限 ${s.toFixed(0)}%` },
+  /**
+   * 业绩利空后（2026-12-31 加，替换「业绩预增」）。缘起：12-31 报告「排雷本身」一节里，30 天内预告首亏 / 增亏 / 预减的票
+   * 之后反而跑赢（全段 T+10 +1.56% t5.0）—— 当排雷是把好票剔掉了。那是在看过全段数据之后才提的假设，
+   * 训练段为正也不能自证，只认验证段过 Bonferroni 门槛。
+   * 「业绩预增」退役：公告后漂移在这里不成立，训练段 −0.47% t−3.1、验证段 −0.30%。
+   */
+  { id: "fcbad", name: "业绩利空后", why: "30 天内预告首亏 / 增亏 / 预减（利空出尽），公告越近越先选",
+    score: f => (f.fcBadDays === null ? null : -f.fcBadDays), fmt: s => `利空预告 ${-s} 天前` },
   { id: "chase", name: "追强（对照）", why: "近 5 日涨得最多 —— 现行推荐的风格", score: f => f.ret5, control: true , fmt: s => `5 日 ${sp(s)}` },
   { id: "trend", name: "趋势票池（对照）", why: "trend:pool ① 备胎，离 20 日线最近的优先", score: f =>
       (!f.trendCand || f.aboveMa20 === null ? null : -f.aboveMa20), control: true,
@@ -202,10 +208,14 @@ export function padW(s: string, w: number): string {
 
 type RiskTag = "立案" | "处罚" | "非标审计" | "解禁" | "减持" | "预亏";
 const RISK_TAGS: readonly RiskTag[] = ["立案", "处罚", "非标审计", "解禁", "减持", "预亏"];
-/** 业绩预告：算「预增」的类型 / 算「预亏」排雷的类型 */
-const FC_GOOD = new Set(["预增", "略增", "扭亏"]);
+/**
+ * 真正拿来剔票的排雷标签。「预亏」只观察不剔：12-31 报告里被它标记的票之后跑赢（T+10 +1.56% t5.0），
+ * 排掉等于把好票扔了；仍在「排雷本身」一节里单独报，方向变了再说。
+ */
+const SCREEN_TAGS: ReadonlySet<RiskTag> = new Set(["立案", "处罚", "非标审计", "解禁", "减持"]);
+/** 业绩预告：利空类型（「预亏」标签与「业绩利空后」思路共用） */
 const FC_BAD = new Set(["首亏", "增亏", "预减"]);
-const FC_GOOD_DAYS = 7, FC_BAD_DAYS = 30;
+const FC_BAD_DAYS = 30;
 
 /** 最新一个交易日每个思路选出的票 + 该思路的历史成绩（选股页「多思路选股」读这个） */
 export interface ArenaSnapshot {
@@ -318,21 +328,19 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
   if (hasTable(db, "earnings_forecast")) {
     for (const r of db.prepare(`SELECT code, notice_date d, type t, amp_lower a FROM earnings_forecast WHERE type IS NOT NULL ORDER BY notice_date`)
       .all() as Array<{ code: string; d: string; t: string; a: number | null }>) {
-      if (!FC_GOOD.has(r.t) && !FC_BAD.has(r.t)) continue;
+      if (!FC_BAD.has(r.t)) continue;
       const a = forecasts.get(r.code) ?? []; a.push({ date: r.d, type: r.t, amp: r.a }); forecasts.set(r.code, a);
     }
   }
-  /** 近 FC_GOOD_DAYS 天内最大的预增幅度（见 Feat.fcAmp） */
-  function fcAmpOf(code: string, d: string): number | null {
-    const lo = addDays(d, -FC_GOOD_DAYS);
-    let best: number | null = null;
+  /** 距最近一份 30 天内利空预告的自然日数（见 Feat.fcBadDays） */
+  function fcBadDaysOf(code: string, d: string): number | null {
+    const lo = addDays(d, -FC_BAD_DAYS);
+    let last: string | null = null;
     for (const f of forecasts.get(code) ?? []) {
       if (f.date > d) break;
-      if (f.date <= lo || !FC_GOOD.has(f.type)) continue;
-      const v = Math.min(500, f.amp ?? (f.type === "扭亏" ? 100 : NaN));
-      if (Number.isFinite(v) && (best === null || v > best)) best = v;
+      if (f.date > lo) last = f.date;
     }
-    return best;
+    return last === null ? null : Math.round((Date.parse(d) - Date.parse(last)) / 864e5);
   }
   function riskTags(code: string, d: string): RiskTag[] {
     const tags: RiskTag[] = [];
@@ -402,7 +410,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
   const f: Feat = {
     code: "", c: 0, ret5: null, ret20: null, mom: null, std20: null, ma20: null, ma20prev: null, ma60: null,
     vr: null, amt20: null, floatCap: null, pe: null, pb: null, marginChg: null, instNet: null,
-    indTop: false, indRet20: null, trendCand: false, aboveMa20: null, fcAmp: null,
+    indTop: false, indRet20: null, trendCand: false, aboveMa20: null, fcBadDays: null,
   };
 
   for (const code of codes) {
@@ -480,17 +488,17 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
       const fl = trendFlags(bars, i, ctx);
       f.trendCand = fl !== null && isCandidate(fl);
       f.aboveMa20 = f.trendCand ? trendMetrics(bars, i, ctx)!.aboveMa20Pct : null;
-      f.fcAmp = fcAmpOf(code, d);
+      f.fcBadDays = fcBadDaysOf(code, d);
 
       const tags = riskTags(code, d);
-      if (di === D - 1 && tags.length > 0) lastTags.set(code, tags);
+      if (di === D - 1 && tags.some(t => SCREEN_TAGS.has(t))) lastTags.set(code, tags.filter(t => SCREEN_TAGS.has(t)));
       for (const t of tags) riskObs.get(t)!.push({ di, ret: ret.pm });
       ideas.forEach((idea, ii) => {
         const s = idea.score(f);
         if (s === null || !Number.isFinite(s)) return;
         const row: PickRow = { code, score: s, ret };
         books[ii].raw[di].offer(row);
-        if (tags.length === 0) books[ii].clean[di].offer(row);
+        if (!tags.some(t => SCREEN_TAGS.has(t))) books[ii].clean[di].offer(row);
       });
     }
   }
@@ -518,7 +526,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
     `一字涨停买不进，收盘封板尾盘买不进；扣 ${COST}%，减同口径全市场等权`);
   out(`  训练段 ~2024-12-31 / 验证段 2025 起。主口径（事先定死）：尾盘买、持有 ${MAIN_HOLD} 天。` +
     `过线 = 验证段 t ≥ ${tCrit.toFixed(2)}（${candidates} 个思路的 Bonferroni 门槛）且训练段为正；对照组不参与`);
-  out(`  排雷：180 天内公司被立案 / 处罚 / 年报非标审计，未来 30 天解禁 ≥ 流通股 5%，处在减持计划窗口，30 天内预告首亏 / 增亏 / 预减 —— 先剔除再取前 ${TOP}`);
+  out(`  排雷：180 天内公司被立案 / 处罚 / 年报非标审计，未来 30 天解禁 ≥ 流通股 5%，处在减持计划窗口 —— 先剔除再取前 ${TOP}（「预亏」只观察不剔，见下方排雷本身）`);
 
   out(`\n  ${padW("思路", 22)}${padW("天数", 6)}${padW("训练段", 16)}${padW("验证段", 16)}${padW("排雷后验证段", 16)}判定`);
   const ranked = ideas.map((idea, ii) => {
@@ -572,7 +580,7 @@ export function runPickArena(db: Db, out: (line: string) => void, opts: ArenaOpt
       const s = clusteredStat(obs);
       return padW(`T+${k} ${cell(s)}`, 22);
     });
-    out(`  ${padW(t, 10)}${padW(`${rows.length} 票日`, 12)}${cells.join("")}`);
+    out(`  ${padW(SCREEN_TAGS.has(t) ? t : `${t}(观察)`, 12)}${padW(`${rows.length} 票日`, 12)}${cells.join("")}`);
   }
   if (events.size === 0) out(`  （立案 / 处罚 / 非标审计还没有数据：夜间任务第一次跑会从 2022 年起回补，约 4 分钟）`);
 

@@ -101,27 +101,29 @@ describe("runPickArena", () => {
     expect(listPickRuns(db)).toEqual([]);
     expect(readPickRun(db, id)).toBeNull();
   });
-  it("业绩预告：预增在公告后 7 个自然日内给分（扭亏无增幅按 100，封顶 500）；首亏 30 天内标「预亏」", () => {
+  it("业绩预告：利空预告后 30 个自然日内给「距公告天数」；「预亏」只观察、不进排雷剔除", () => {
     const { db, days } = seed();
     const ef = db.prepare(`INSERT INTO earnings_forecast (code, notice_date, report_date, type, amp_lower) VALUES (?, ?, '2024-06-30', ?, ?)`);
     ef.run("600001", "2024-08-01", "预增", 80);
-    ef.run("600002", "2024-08-01", "扭亏", null);
-    ef.run("600003", "2024-08-01", "预增", 900);
     ef.run("600004", "2024-08-01", "续亏", 50);
     ef.run("600005", "2024-09-02", "首亏", null);
-    const seen = new Map<string, Array<[string, number]>>();
+    ef.run("600005", "2024-09-10", "预减", -30);
+    const seen = new Map<string, number[]>();
     const probe: Idea = { id: "p", name: "探针", why: "", score: f => {
-      if (f.fcAmp !== null) { const a = seen.get(f.code) ?? []; a.push([String(f.c), f.fcAmp]); seen.set(f.code, a); }
-      return null;
+      if (f.fcBadDays !== null) { const a = seen.get(f.code) ?? []; a.push(f.fcBadDays); seen.set(f.code, a); }
+      return f.code === "600005" ? 1 : null;
     } };
     const lines: string[] = [];
-    runPickArena(db, l => lines.push(l), { ideas: [probe] });
-    // 2024-08-01（周四）~ 08-07：08-01、02、05、06、07 五个交易日
-    expect(seen.get("600001")?.map(x => x[1])).toEqual([80, 80, 80, 80, 80]);
-    expect(seen.get("600002")?.map(x => x[1])).toEqual([100, 100, 100, 100, 100]);
-    expect(seen.get("600003")?.[0][1]).toBe(500);
+    const snap = runPickArena(db, l => lines.push(l), { ideas: [probe] })!;
+    expect(seen.has("600001")).toBe(false);
     expect(seen.has("600004")).toBe(false);
-    const flagged = days.filter(d => d >= "2024-09-02" && d <= "2024-10-01").length;
-    expect(lines.join("\n")).toMatch(new RegExp(`预亏\\s+${flagged} 票日`));
+    // 09-02（周一）起：0,1,2,3,6（09-06 周五→… 09-09 周一 = 7）；09-10 新公告重新从 0 算
+    expect(seen.get("600005")!.slice(0, 7)).toEqual([0, 1, 2, 3, 4, 7, 0]);
+    // 最后一份 09-10，30 天内（到 10-10 前）都有值
+    const flagged = days.filter(d => d >= "2024-09-02" && d < "2024-10-10").length;
+    expect(seen.get("600005")!.length).toBe(flagged);
+    expect(lines.join("\n")).toMatch(new RegExp(`预亏\\(观察\\)\\s+${flagged} 票日`));
+    // 只观察：排雷后名单照样能选到 600005（验证段有样本 = 没被剔）
+    expect(snap.ideas[0].testClean.nDays).toBe(snap.ideas[0].test.nDays);
   });
 });
