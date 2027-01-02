@@ -5,6 +5,7 @@ import { buildAlerts, buildScanSummary, maybeBuyPointAlerts, withToday } from "@
 import type { Quote } from "@/lib/data/sources/tencent";
 import { setMeta } from "@/lib/data/meta";
 import type { BuyPointsPayload } from "@/lib/ui/adapters/buy-points";
+import type { ChaogeResult } from "@/lib/signals/chaoge";
 
 const T = "2027-01-04";
 const Y = "2026-12-31";
@@ -29,6 +30,17 @@ describe("buildAlerts", () => {
     expect(a[0].title).toBe("买卖点 宁德时代 300750（持仓）：确认买点、出货?");
     expect(a[0].body).toContain("明天看量");
     expect(a[0].dedupeKey).toBe(`bp:${T}:300750`);
+  });
+
+  it("卖点只推持仓：自选没持有的出货? 不推，有买点时只留买点", () => {
+    const sell: ChaogeResult = { signals: [{ date: T, kind: "出货?", scope: "个股", side: "卖", note: "60 日涨 40%" }], regime: null, regimeNote: "", latest: [] };
+    expect(buildAlerts([payload("300750", { chaoge: sell })], T, names, new Set())).toHaveLength(0);
+    const a = buildAlerts([payload("300750", {
+      points: [{ date: T, kind: "确认", scope: "个股", state: "待次日确认", note: "涨 6.2%" }], chaoge: sell,
+    })], T, names, new Set());
+    expect(a).toHaveLength(1);
+    expect(a[0].title).toBe("买点 宁德时代 300750：确认买点");
+    expect(a[0].body).not.toContain("出货");
   });
 
   it("只有昨天的信号 / 量未持续 / 今天没接上实时 → 不推", () => {

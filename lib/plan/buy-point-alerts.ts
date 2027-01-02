@@ -13,7 +13,7 @@
  * 推什么：
  *   自选 + 持仓（不限只数）：每只有信号的票一条 ——
  *     买点：确认（成立 / 待次日量）、恐慌、止跌、拔葱、指路、阴买；昨天待确认的阳线今天续量成立也推。
- *     卖点：出货?（持仓票标出来）。
+ *     卖点：出货? —— 只推持仓票，没持有的票卖点没用。
  *   其余全市场：汇总成一条，每类买点给只数和成交额最大的前几只（止跌太多只给只数；ST 不要）。
  *   大盘：恐慌、共振、冰点、双杀、震荡起 —— 每天一条。
  * dedupeKey 保证同一天不重复推，重启或手动补跑也一样。
@@ -87,6 +87,7 @@ export function buildAlerts(
     }
     for (const s of p.chaoge.signals) {
       if (s.scope !== "个股" || s.date !== today) continue;
+      if (s.side === "卖" && !held.has(p.code)) continue;
       (s.side === "卖" ? sells : buys).push(`${s.kind}：${s.note}`);
     }
     if (buys.length === 0 && sells.length === 0) continue;
