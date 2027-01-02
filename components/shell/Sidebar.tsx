@@ -73,7 +73,9 @@ export function Sidebar({ mode, health }: { mode: string; health: { label: strin
       active ? "bg-info/15 text-ink border-l-info" : "border-l-transparent text-ink-2 hover:text-ink hover:bg-panel-2"}`;
 
   return (
-    <aside data-sidebar={collapsed ? "collapsed" : "expanded"} className={`${collapsed ? "w-14" : "w-52"} shrink-0 h-screen sticky top-0 flex flex-col bg-panel border-r border-line transition-[width] duration-150`}>
+    <>
+    <MobileNav open={open} close={close} />
+    <aside data-sidebar={collapsed ? "collapsed" : "expanded"} className={`${collapsed ? "w-14" : "w-52"} shrink-0 h-[100dvh] sticky top-0 hidden md:flex flex-col bg-panel border-r border-line transition-[width] duration-150`}>
       <div className={`h-12 flex items-center ${collapsed ? "justify-center" : "px-4 gap-2"} border-b border-line`}>
         {!collapsed ? (
           <Link href="/" scroll={false} className="flex items-baseline gap-2"
@@ -120,5 +122,32 @@ export function Sidebar({ mode, health }: { mode: string; health: { label: strin
         )}
       </div>
     </aside>
+    </>
+  );
+}
+
+/** 抽屉在底栏上的短名：底栏一格只够放两三个字 */
+const SHORT: Record<string, string> = { positions: "股票", shadow: "影子", market: "盘面", ledger: "复盘", pick: "选股", settings: "设置" };
+
+/**
+ * 手机底栏（< md）：作战台 + 六个抽屉一排图标。桌面上不出现，侧边栏照旧。
+ * 关抽屉同样走 gate 的 close（见文件头注释），点已打开的那一格 = 关掉。
+ */
+function MobileNav({ open, close }: { open: string | null; close: () => void }) {
+  const cell = (active: boolean) =>
+    `flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 text-[10px] ${active ? "text-info" : "text-ink-3"}`;
+  return (
+    <nav aria-label="导航" className="md:hidden fixed bottom-0 inset-x-0 z-50 h-[var(--mnav-h)] pb-[env(safe-area-inset-bottom)] flex bg-panel border-t border-line">
+      <Link href="/" scroll={false} className={cell(open === null)}
+        onClick={e => { if (open !== null) { e.preventDefault(); close(); } }}>
+        <Icon name="home" /><span>作战台</span>
+      </Link>
+      {DRAWERS.map(d => (
+        <Link key={d.slug} href={`/${d.slug}`} scroll={false} className={cell(open === d.slug)}
+          onClick={e => { if (open === d.slug) { e.preventDefault(); close(); } }}>
+          <Icon name={d.icon} /><span>{SHORT[d.slug] ?? d.title}</span>
+        </Link>
+      ))}
+    </nav>
   );
 }

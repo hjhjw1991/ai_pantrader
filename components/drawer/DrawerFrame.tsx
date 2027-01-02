@@ -51,17 +51,17 @@ export function DrawerFrame({
   return (
     // 遮罩从侧边栏右沿铺起（--sidebar-w 见 globals.css）：抽屉开着时侧边栏照样能点 ——
     // 盖住的话点「盘面」实际点中的是遮罩，抽屉被关掉、底下作战台整页重算，看着就是"点了半天没切过去"
-    <div className="fixed inset-y-0 right-0 left-[var(--sidebar-w)] z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="fixed top-0 bottom-[var(--mnav-h)] right-0 left-[var(--sidebar-w)] z-40 flex justify-end" role="dialog" aria-modal="true" aria-label={title}>
       <button aria-label="关闭" className="absolute inset-0 bg-black/50 cursor-default" onClick={close} />
-      <aside className="relative h-full w-[min(1180px,94vw)] max-w-full bg-bg border-l border-line-2 shadow-2xl flex flex-col">
-        <header className="flex items-baseline gap-3 px-4 py-2 border-b border-line bg-panel-2">
+      <aside className="relative h-full w-full md:w-[min(1180px,94vw)] max-w-full bg-bg border-l border-line-2 shadow-2xl flex flex-col">
+        <header className="flex items-baseline gap-3 px-3 md:px-4 py-2 border-b border-line bg-panel-2">
           <h1 className="text-ink font-medium">{title}</h1>
-          {hint ? <span className="text-ink-3 text-[11px]">{hint}</span> : null}
+          {hint ? <span className="hidden md:inline text-ink-3 text-[11px]">{hint}</span> : null}
           <button onClick={close} className="ml-auto text-ink-2 hover:text-ink text-[12px] border border-line-2 rounded-sm px-2 py-0.5">
-            关闭 <span className="text-ink-3">Esc</span>
+            关闭 <span className="hidden md:inline text-ink-3">Esc</span>
           </button>
         </header>
-        <div className="flex-1 overflow-y-auto p-3">{children}</div>
+        <div className="flex-1 overflow-y-auto p-2 md:p-3">{children}</div>
       </aside>
     </div>
   );

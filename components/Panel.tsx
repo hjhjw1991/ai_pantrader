@@ -22,9 +22,10 @@ export function Panel({
         : "border-line";
   return (
     <section className={`bg-panel border ${border} rounded-sm`}>
-      <header className="flex items-baseline gap-3 px-3 py-1.5 border-b border-line bg-panel-2">
-        <h2 className="text-ink font-medium tracking-wide">{title}</h2>
-        {hint ? <span className="text-ink-3 text-[11px]">{hint}</span> : null}
+      <header className="flex flex-wrap md:flex-nowrap items-baseline gap-x-3 gap-y-0.5 px-3 py-1.5 border-b border-line bg-panel-2">
+        <h2 className="shrink-0 whitespace-nowrap text-ink font-medium tracking-wide">{title}</h2>
+        {/* 手机上提示另起一行、铺满，标题不被挤成竖排 */}
+        {hint ? <span className="order-last md:order-none basis-full md:basis-auto text-ink-3 text-[11px]">{hint}</span> : null}
         <div className="ml-auto text-[11px] text-ink-3">{right}</div>
       </header>
       <div className="p-3">{children}</div>

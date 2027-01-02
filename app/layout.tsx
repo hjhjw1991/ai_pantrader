@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "@/app/globals.css";
 import { Sidebar } from "@/components/shell/Sidebar";
@@ -13,6 +13,15 @@ import { systemStatus } from "@/lib/ui/status";
 export const metadata: Metadata = {
   title: "候潮",
   description: "A股本地量化作战台",
+  appleWebApp: { capable: true, title: "候潮", statusBarStyle: "black-translucent" },
+};
+
+/* 手机：按设备宽度排版；viewportFit cover 让底部导航能读到 iPhone 的安全区 */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#10141b",
 };
 
 /**
@@ -46,7 +55,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
          */}
         <script dangerouslySetInnerHTML={{ __html: chunkGuardInlineScript() }} />
       </head>
-      <body className="h-screen overflow-hidden flex bg-bg text-ink">
+      <body className="h-[100dvh] overflow-hidden flex bg-bg text-ink">
         <ChunkReloadGuard />
         <BusyProvider>
         <DrawerGate>
@@ -54,7 +63,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <div className="flex-1 min-w-0 flex flex-col">
             <TopBar s={s} />
             {/* 滚动发生在主区里：侧边栏与顶栏始终在视野里 */}
-            <main className="flex-1 overflow-y-auto p-3">{children}</main>
+            <main className="flex-1 overflow-y-auto p-2 md:p-3 pb-[calc(var(--mnav-h)+0.5rem)] md:pb-3">{children}</main>
           </div>
           <KeyWizard />
         </DrawerGate>

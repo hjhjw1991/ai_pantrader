@@ -109,8 +109,23 @@ table.dense tbody tr:hover {
  * 侧边栏当前宽度。抽屉遮罩从这里铺起，侧边栏不被盖住，抽屉开着也能直接切别的抽屉。
  * 数值与 Sidebar 的 w-52 / w-14 一一对应，改一边要改另一边。
  */
-:root { --sidebar-w: 13rem; }
+:root { --sidebar-w: 13rem; --mnav-h: 0px; }
 :root:has([data-sidebar="collapsed"]) { --sidebar-w: 3.5rem; }
+
+/*
+ * 手机（< md 768px）：侧边栏藏掉，换成底部一排图标（Sidebar 里的 MobileNav）。
+ * --mnav-h = 底栏高度 + iPhone 底部安全区；主区和抽屉都给它让出底边，底栏始终能点。
+ */
+@media (max-width: 767.98px) {
+  :root, :root:has([data-sidebar="collapsed"]) {
+    --sidebar-w: 0px;
+    --mnav-h: calc(3.5rem + env(safe-area-inset-bottom));
+  }
+  /* 宽表在窄屏上整块横向滑动，而不是把整页撑宽 */
+  table.dense { display: block; overflow-x: auto; max-width: 100%; }
+  /* 复选框 / 按钮文字别被挤成一列竖排 */
+  label, button { white-space: nowrap; }
+}
 
 /* 全局等待提示（components/shell/BusyIndicator.tsx）：细条来回扫 + 鼠标转圈 */
 @keyframes pt-busy-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }

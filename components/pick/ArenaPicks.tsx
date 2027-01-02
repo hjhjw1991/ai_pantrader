@@ -40,18 +40,18 @@ function IdeaBlock({ i, tCrit, hold, names, since, open }: {
     : null;
   return (
     <details open={open} className="border-b border-line/50 last:border-0 group/idea">
-      <summary className="flex items-center gap-3 py-1.5 px-1 cursor-pointer list-none hover:bg-panel-2 text-[12px]">
+      <summary className="flex flex-wrap md:flex-nowrap items-center gap-x-3 gap-y-0.5 py-1.5 px-1 cursor-pointer list-none hover:bg-panel-2 text-[12px]">
         <span className="text-ink-3 w-3 group-open/idea:rotate-90 transition-transform">›</span>
-        <span className="text-ink font-medium w-36 truncate">{i.name}</span>
-        <span className="w-32"><Tag tone={g.tone}>{g.label}</Tag></span>
-        <span className="num text-ink-2 w-56" title={`主口径：次日尾盘买、持有 ${hold} 天，扣成本、减全市场等权；验证段 = 2025 年起`}>
-          验证段 <span className={tone(i.test.mean)}>{pct(i.test.mean, 2)}</span>
+        <span className="text-ink font-medium w-28 md:w-36 md:shrink-0 truncate">{i.name}</span>
+        <span className="md:w-32 md:shrink-0 whitespace-nowrap"><Tag tone={g.tone}>{g.label}</Tag></span>
+        <span className="num text-ink-2 md:w-56 md:shrink-0 whitespace-nowrap" title={`主口径：次日尾盘买、持有 ${hold} 天，扣成本、减全市场等权；验证段 = 2025 年起`}>
+          <span className="hidden md:inline">验证段 </span><span className={tone(i.test.mean)}>{pct(i.test.mean, 2)}</span>
           <span className="text-ink-3"> t {tStr(i.test)} · {i.test.nDays} 天</span>
         </span>
-        <span className="text-ink-3 w-14 text-right">{i.picks.length} 只</span>
-        {avg !== null ? <span className={`num w-24 text-right ${tone(avg)}`} title="这批票选出后至今平均涨跌（后复权）">至今 {pct(avg)}</span> : null}
+        <span className="text-ink-3 md:w-14 text-right whitespace-nowrap">{i.picks.length} 只</span>
+        {avg !== null ? <span className={`num md:w-24 text-right whitespace-nowrap ${tone(avg)}`} title="这批票选出后至今平均涨跌（后复权）">至今 {pct(avg)}</span> : null}
       </summary>
-      <div className="ml-7 mb-2 text-[11px]">
+      <div className="ml-2 md:ml-7 mb-2 text-[11px] overflow-x-auto">
         <p className="text-ink-3 mb-1">
           {i.why}。训练段（~2024）<span className={tone(i.train.mean)}>{pct(i.train.mean, 2)}</span> t {tStr(i.train)}；
           排雷后验证段 <span className={tone(i.testClean.mean)}>{pct(i.testClean.mean, 2)}</span> t {tStr(i.testClean)}

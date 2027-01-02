@@ -305,16 +305,16 @@ export function LiveBar() {
       <span className="flex items-center gap-1" title={`页面 1 分钟自刷 · 采集 ${SCAN_MIN} 分钟一轮`}>
         <span className={live ? "inline-block w-1.5 h-1.5 rounded-full bg-down" : "inline-block w-1.5 h-1.5 rounded-full bg-ink-3"} />
         {live ? "实时" : "未连接"}
-        {lastEvent ? <span className="num ml-1">{lastEvent.slice(11, 19)}</span> : null}
+        {lastEvent ? <span className="num ml-1 hidden sm:inline">{lastEvent.slice(11, 19)}</span> : null}
       </span>
       {critical.slice(0, 1).map(n => (
-        <span key={n.id} className="text-danger max-w-[22rem] truncate" title={n.body ?? ""}>⚠ {n.title}</span>
+        <span key={n.id} className="text-danger max-w-[8rem] md:max-w-[22rem] truncate" title={n.body ?? ""}>⚠ {n.title}</span>
       ))}
       <button className={btn} disabled={scan.busy} onClick={scan.run} type="button">
         {scan.busy ? (scan.total > 0 ? `采集中 ${scan.done}/${scan.total}` : "采集中…") : "立即采集"}
       </button>
-      {scan.busy ? <span className="w-40"><CollectProgress s={scan} /></span> : null}
-      {collectMsg ? <span className="text-ink-2">{collectMsg}</span> : null}
+      {scan.busy ? <span className="hidden md:block w-40"><CollectProgress s={scan} /></span> : null}
+      {collectMsg ? <span className="hidden md:inline text-ink-2">{collectMsg}</span> : null}
       <div className="relative" ref={bellRef}>
         <button type="button" aria-label="通知" onClick={toggleBell}
           className="relative w-7 h-7 flex items-center justify-center rounded-sm hover:bg-panel-2 text-ink-2">
@@ -324,7 +324,7 @@ export function LiveBar() {
           {unread > 0 ? <span className="absolute -top-0.5 -right-0.5 min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[10px] leading-4 text-center">{unread}</span> : null}
         </button>
         {open ? (
-          <div className="absolute right-0 top-8 z-50 w-[30rem] flex flex-col bg-panel border border-line-2 rounded-sm shadow-2xl">
+          <div className="absolute right-0 top-8 z-50 w-[min(30rem,calc(100vw-1rem))] flex flex-col bg-panel border border-line-2 rounded-sm shadow-2xl">
             <div className="flex items-center px-3 py-2 border-b border-line text-ink">
               通知
               {unread > 0 ? <span className="ml-2 text-ink-3">{unread} 条未读</span> : null}
