@@ -21,6 +21,7 @@ import { runIntradayEntry } from "@/lib/research/intraday-entry";
 import { runPickArena } from "@/lib/research/pick-arena";
 import { saveArenaSnapshot } from "@/lib/pick/arena-pick";
 import { runPmScreen } from "@/lib/research/pm-screen";
+import { runBuyPointsEval } from "@/lib/research/buy-points-eval";
 
 /** 报告分几档：一天里每档最多写一次 */
 export type ReportSlot = "pre" | "post" | "night";
@@ -123,6 +124,7 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
     }
   });
   section(lines, "14:30 盘中选股擂台（pm:screen）", out => runPmScreen(db, out));
+  section(lines, "视频三法买点回看：恐慌 / 共振 / 放量中阳确认（buy:points）", out => runBuyPointsEval(db, out));
   section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   section(lines, "按 10:40 / 14:30 买卖重算推荐（intraday:entry）", out => runIntradayEntry(db, out));
   return lines.join("\n") + "\n";

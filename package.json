@@ -70,6 +70,7 @@
     "intraday:entry": "tsx scripts/intraday_entry.ts",
     "pick:arena": "tsx scripts/pick_arena.ts",
     "pm:screen": "tsx scripts/pm_screen.ts",
+    "buy:points": "tsx scripts/buy_points.ts",
     "trend:pool": "tsx scripts/trend_pool.ts"
   },
   "dependencies": {
