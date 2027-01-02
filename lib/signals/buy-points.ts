@@ -285,10 +285,16 @@ export interface BuyPointResult {
   pendingLeft: BuyPoint[];
 }
 
-export function computeBuyPoints(inp: BuyPointInput, o = BP): BuyPointResult {
+/** 大盘那部分与个股无关：扫全市场时先算一次传进来，不必每只票重算 */
+export function marketBuyPoints(indices: Record<string, DayBar[]>, limitDown: Map<string, number>, o = BP): { panic: BuyPoint[]; res: BuyPoint[] } {
+  return { panic: marketPanic(indices["sh000001"] ?? [], limitDown, o), res: resonance(indices, o) };
+}
+
+export function computeBuyPoints(inp: BuyPointInput, o = BP, pre?: { panic: BuyPoint[]; res: BuyPoint[] }): BuyPointResult {
   const sh = inp.indices["sh000001"] ?? [];
-  const mPanic = marketPanic(sh, inp.limitDown, o);
-  const mRes = resonance(inp.indices, o);
+  const m = pre ?? marketBuyPoints(inp.indices, inp.limitDown, o);
+  const mPanic = m.panic;
+  const mRes = m.res;
   const sPanic = stockPanic(inp.stock, o);
   const sStall = stockStall(inp.stock, o);
   const left = [...mPanic, ...mRes, ...sPanic, ...sStall].map(p => p.date);

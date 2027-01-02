@@ -258,13 +258,23 @@ export interface ChaogeResult {
   latest: ChaogeSignal[];
 }
 
-export function computeChaoge(inp: ChaogeInput, o = CG): ChaogeResult {
+export interface ChaogeMarket { signals: ChaogeSignal[]; regime: Regime | null; regimeNote: string }
+
+/** 大盘那部分（冰点 / 双杀 / 单边震荡）：扫全市场时先算一次 */
+export function marketChaoge(indices: Record<string, DayBar[]>, breadth: Map<string, Breadth>, o = CG): ChaogeMarket {
+  const sh = indices["sh000001"] ?? [];
+  const sz = indices["sz399001"] ?? [];
+  const reg = regimeSignals(indices, o);
+  return {
+    signals: [...iceDays(sh.map(x => x.date), breadth, o), ...doubleKill(sh, sz, o), ...reg.signals],
+    regime: reg.regime, regimeNote: reg.regimeNote,
+  };
+}
+
+export function computeChaoge(inp: ChaogeInput, o = CG, pre?: ChaogeMarket): ChaogeResult {
   const sh = inp.indices["sh000001"] ?? [];
-  const sz = inp.indices["sz399001"] ?? [];
-  const reg = regimeSignals(inp.indices, o);
+  const reg = pre ?? marketChaoge(inp.indices, inp.breadth, o);
   const signals = [
-    ...iceDays(sh.map(x => x.date), inp.breadth, o),
-    ...doubleKill(sh, sz, o),
     ...reg.signals,
     ...stockChaoge(inp.stock, inp.board, o),
   ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));

@@ -9,6 +9,10 @@ export interface Quote {
   open: number; high: number; low: number; prevClose: number;
   /** 行情时间戳，形如 20260803140706；非交易日会停在上一交易日 */
   quoteTs: string;
+  /** 当日成交量（股；报文是手，×100，与 kline_daily.vol 同单位） */
+  vol: number;
+  /** 当日成交额（元；报文是万元） */
+  amount: number;
 }
 
 export function chunk<T>(arr: T[], size: number): T[][] {
@@ -24,7 +28,7 @@ const num = (v: string | undefined): number => {
 
 // 字段位置对照实测报文（共 88 段）：
 // [1]名称 [2]代码 [3]现价 [4]昨收 [5]今开 [30]行情时间戳
-// [32]涨跌幅% [33]最高 [34]最低 [38]换手率 [43]振幅
+// [6]成交量(手) [32]涨跌幅% [33]最高 [34]最低 [37]成交额(万) [38]换手率 [43]振幅
 export function parseGtimg(text: string): Quote[] {
   const out: Quote[] = [];
   // 按 /\r?\n/ 切：HTTP 响应用 CRLF 是合法的，按 "\n" 切会把 \r 留在最后一个字段里
@@ -39,6 +43,7 @@ export function parseGtimg(text: string): Quote[] {
       pct: num(f[32]), high: num(f[33]), low: num(f[34]),
       turnover: num(f[38]), amplitude: num(f[43]),
       quoteTs: f[30] ?? "",
+      vol: num(f[6]) * 100, amount: num(f[37]) * 1e4,
     });
   }
   return out;

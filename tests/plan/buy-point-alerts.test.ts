@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { runMigrations } from "@/lib/db/migrate";
-import { buildAlerts, maybeBuyPointAlerts } from "@/lib/plan/buy-point-alerts";
+import { buildAlerts, buildScanSummary, maybeBuyPointAlerts, withToday } from "@/lib/plan/buy-point-alerts";
+import type { Quote } from "@/lib/data/sources/tencent";
 import { setMeta } from "@/lib/data/meta";
 import type { BuyPointsPayload } from "@/lib/ui/adapters/buy-points";
 
@@ -70,5 +71,37 @@ describe("maybeBuyPointAlerts 门控", () => {
   it("自选和持仓都空：记上已扫，不联网", async () => {
     const r = await maybeBuyPointAlerts(mk(), new Date("2027-01-04T06:50:00Z"));
     expect(r).toMatchObject({ ran: true, notified: 0 });
+  });
+});
+
+describe("全市场汇总", () => {
+  it("按类分组、按成交额排前几只，止跌只给只数，ST 剔掉", () => {
+    const a = buildScanSummary([
+      { code: "000001", name: "平安银行", amount: 5e8, kinds: ["拔葱"] },
+      { code: "000002", name: "万科A", amount: 9e8, kinds: ["拔葱", "止跌"] },
+      { code: "000003", name: "*ST某某", amount: 1e9, kinds: ["拔葱"] },
+      { code: "000004", name: "某某", amount: 1e7, kinds: ["确认买点"] },
+    ], T, 5000, 1)!;
+    expect(a.title).toBe(`全市场买点 ${T}：确认买点1、拔葱2、止跌1`);
+    expect(a.body).toContain("拔葱 2 只：万科A(000002) …");
+    expect(a.body).toContain("止跌 1 只（太多不列）");
+  });
+  it("没有命中不推", () => {
+    expect(buildScanSummary([], T, 5000)).toBeNull();
+  });
+});
+
+describe("withToday", () => {
+  const hist = [{ date: Y, o: 20, h: 21, l: 19, c: 20, vol: 1e6 }];   // 复权价 = 原始 10 × 因子 2
+  const q = (over: Partial<Quote> = {}): Quote => ({
+    code: "000001", name: "x", price: 10.5, pct: 5, turnover: 1, amplitude: 3, open: 10, high: 10.6, low: 9.9, prevClose: 10,
+    quoteTs: "20270104144500", vol: 2e6, amount: 2e7, ...over,
+  });
+  it("按昨收缩放到复权口径接上今天", () => {
+    expect(withToday(hist, q(), T).at(-1)).toEqual({ date: T, o: 20, h: 21.2, l: 19.8, c: 21, vol: 2e6 });
+  });
+  it("行情时间不是今天 / 停牌 → 不接", () => {
+    expect(withToday(hist, q({ quoteTs: "20261231150000" }), T)).toHaveLength(1);
+    expect(withToday(hist, q({ vol: 0 }), T)).toHaveLength(1);
   });
 });
