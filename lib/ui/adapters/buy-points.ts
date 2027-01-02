@@ -28,6 +28,8 @@ export interface BuyPointsPayload extends BuyPointResult {
   live: Record<string, boolean>;
   /** 今天的跌停家数来自盘中快照时给出，便于核对 */
   limitDownToday: number | null;
+  /** 个股倒数第二根 K 线的日期（判断"昨天的确认阳线今天续量"用） */
+  prevDate: string | null;
   note: string;
   /** 超哥其他视频的信号（冰点 / 双杀 / 单边震荡 / 拔葱 / 指路 / 阴买 / 出货?） */
   chaoge: ChaogeResult;
@@ -62,50 +64,72 @@ function sentimentRows(db: Db) {
   ).all() as Array<{ date: string; dt: number; up: number; down: number; flat: number; avg_pct: number | null }>;
 }
 
-export async function liveBuyPoints(db: Db, code: string, now = new Date()): Promise<BuyPointsPayload> {
+/** 大盘那一半（四指数日线 + 跌停家数 + 涨跌家数）：扫多只票时只取一次 */
+export interface MarketContext {
+  ts: string;
+  indices: Record<string, DayBar[]>;
+  limitDown: Map<string, number>;
+  breadth: Map<string, Breadth>;
+  limitDownToday: number | null;
+  live: Record<string, boolean>;
+}
+
+type SinaClient = ReturnType<typeof createClient>;
+
+async function loadBars(db: Db, client: SinaClient, ts: string, dbCode: string, symbol: string, live: Record<string, boolean>): Promise<DayBar[]> {
+  const hist = fromDb(db, dbCode, ts);
+  try {
+    const got = await fetchSinaKlineBySymbol(client, symbol, 240, 10);
+    const r = appendLive(hist, got);
+    live[dbCode] = true;
+    return r.bars;
+  } catch {
+    live[dbCode] = false;
+    return hist;
+  }
+}
+
+export async function loadMarketContext(db: Db, now = new Date(), client: SinaClient = createClient("sina", { minIntervalMs: 350 })): Promise<MarketContext> {
   const ts = shanghaiTs(now);
   const today = ts.slice(0, 10);
-  const client = createClient("sina", { minIntervalMs: 350 });
   const live: Record<string, boolean> = {};
-
-  const load = async (dbCode: string, symbol: string): Promise<DayBar[]> => {
-    const hist = fromDb(db, dbCode, ts);
-    try {
-      const got = await fetchSinaKlineBySymbol(client, symbol, 240, 10);
-      const r = appendLive(hist, got);
-      live[dbCode] = true;
-      return r.bars;
-    } catch {
-      live[dbCode] = false;
-      return hist;
-    }
-  };
-
-  const stock = await load(code, marketSymbol(code));
   const indices: Record<string, DayBar[]> = {};
-  for (const s of RESONANCE_INDICES) indices[s] = await load(s, s);
+  for (const s of RESONANCE_INDICES) indices[s] = await loadBars(db, client, ts, s, s, live);
 
   const rows = sentimentRows(db);
-  const dt = new Map(rows.map(r => [r.date, r.dt]));
+  const limitDown = new Map(rows.map(r => [r.date, r.dt]));
   const breadth = new Map<string, Breadth>(rows.map(r => [r.date, { up: r.up, down: r.down, flat: r.flat, avgPct: r.avg_pct }]));
   let limitDownToday: number | null = null;
-  if (!dt.has(today)) {
+  if (!limitDown.has(today)) {
     const m = intradayMood(db, ts);
     if (m.now !== null && m.now.ts.slice(0, 10) === today) {
       limitDownToday = m.now.limitDown;
-      dt.set(today, m.now.limitDown);
+      limitDown.set(today, m.now.limitDown);
       breadth.set(today, { up: m.now.up, down: m.now.down, flat: m.now.flat, avgPct: m.now.avgPct });
     }
   } else {
-    limitDownToday = dt.get(today) ?? null;
+    limitDownToday = limitDown.get(today) ?? null;
   }
+  return { ts, indices, limitDown, breadth, limitDownToday, live };
+}
+
+export async function liveBuyPoints(
+  db: Db, code: string, now = new Date(),
+  opts: { ctx?: MarketContext; client?: SinaClient } = {},
+): Promise<BuyPointsPayload> {
+  const client = opts.client ?? createClient("sina", { minIntervalMs: 350 });
+  const ctx = opts.ctx ?? await loadMarketContext(db, now, client);
+  const live: Record<string, boolean> = {};
+  const stock = await loadBars(db, client, ctx.ts, code, marketSymbol(code), live);
+  Object.assign(live, ctx.live);
 
   const b = boardOf(code);
-  const r = computeBuyPoints({ stock, board: b, indices, limitDown: dt });
-  const chaoge = computeChaoge({ stock, board: b, indices, breadth });
+  const r = computeBuyPoints({ stock, board: b, indices: ctx.indices, limitDown: ctx.limitDown });
+  const chaoge = computeChaoge({ stock, board: b, indices: ctx.indices, breadth: ctx.breadth });
   const missing = Object.entries(live).filter(([, v]) => !v).map(([k]) => k);
   return {
-    ...r, code, live, limitDownToday, chaoge,
+    ...r, code, live, limitDownToday: ctx.limitDownToday, chaoge,
+    prevDate: stock.length >= 2 ? stock[stock.length - 2].date : null,
     note: missing.length === 0 ? "已接上新浪实时日线（盘中 = 此刻）"
       : `这些序列未取到实时，只用库里日线：${missing.join("、")}`,
   };

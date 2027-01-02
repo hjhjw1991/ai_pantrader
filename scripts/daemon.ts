@@ -38,6 +38,7 @@ import { acquireLock, isAlive, releaseLock, touchLock } from "@/lib/platform/sin
 import { commandLineOf, DAEMON_MARK } from "@/lib/platform/stop";
 import { runPreopenPlan } from "@/lib/plan/preopen";
 import { runFastWatch, runSignalWatch } from "@/lib/plan/watch";
+import { maybeBuyPointAlerts } from "@/lib/plan/buy-point-alerts";
 import { runWeeklyReview } from "@/lib/plan/review";
 import { runNightlyDerived } from "@/lib/plan/derived";
 // CLI 不读 .env.local（只有 next 会读），这里补上，免得在默认目录上新建/操作一个空库
@@ -135,9 +136,25 @@ function maybeWriteReport(): void {
 // 启动后等 2 分钟再看：先让采集与唤醒补偿跑起来
 setTimeout(() => { maybeWriteReport(); setInterval(maybeWriteReport, 5 * 60 * 1000); }, 2 * 60 * 1000);
 
+/**
+ * 盘中信号盯守之后，尾盘（14:45 起）每天一次：自选 + 持仓逐只算买卖点，有信号推飞书。
+ * 见 lib/plan/buy-point-alerts.ts。出错只记日志，不影响这一轮采集。
+ */
+async function signalWatchWithBuyPoints(db: Parameters<typeof runSignalWatch>[0]) {
+  const r = await runSignalWatch(db);
+  try {
+    const b = await maybeBuyPointAlerts(db);
+    if (b.ran) console.log(`[候潮 daemon] 买卖点提醒：${b.reason}`);
+    return { ...r, notified: r.notified + b.notified };
+  } catch (e) {
+    console.warn(`[候潮 daemon] 买卖点提醒出错：${(e as Error).message}`);
+    return r;
+  }
+}
+
 // 组装根：把盘前计划的实现注进采集层。lib/data 自己不反向依赖上层（见 JobDeps.planPreopen）
 const r = startAutostart(process.env, {
-  planPreopen: runPreopenPlan, signalWatch: runSignalWatch, weeklyReview: runWeeklyReview,
+  planPreopen: runPreopenPlan, signalWatch: signalWatchWithBuyPoints, weeklyReview: runWeeklyReview,
   buildDerived: runNightlyDerived, fastWatch: runFastWatch,
 });
 console.log(
