@@ -9,6 +9,7 @@ import type { ChartData } from "@/lib/ui/adapters/chart";
 import { CHART_EVENT, type ChartRequest } from "@/components/ChartLink";
 import type { BuyPointsPayload } from "@/lib/ui/adapters/buy-points";
 import type { BuyPoint } from "@/lib/signals/buy-points";
+import type { ChaogeSignal } from "@/lib/signals/chaoge";
 
 /**
  * 个股 K 线：前复权日线 + MA20 + 成交量，下方日线 MACD。
@@ -28,8 +29,19 @@ const C = {
 };
 const toTime = (d: string) => (Date.parse(`${d}T00:00:00Z`) / 1000) as UTCTimestamp;
 
-type Layer = "交叉" | "周线" | "结构位" | "形态" | "计划" | "买点";
-const LAYERS: Layer[] = ["交叉", "周线", "结构位", "形态", "计划", "买点"];
+type Layer = "交叉" | "周线" | "结构位" | "形态" | "计划" | "买点" | "超哥";
+const LAYERS: Layer[] = ["交叉", "周线", "结构位", "形态", "计划", "买点", "超哥"];
+
+/** 超哥其他视频的信号：看多画 K 线下方向上箭头，出货警示画上方向下箭头，大盘状态画方块 */
+function chaogeMarker(s: ChaogeSignal): SeriesMarker<Time> {
+  const t = toTime(s.date);
+  if (s.side === "卖") return { time: t, position: "aboveBar", color: C.down, shape: "arrowDown", text: s.kind };
+  if (s.side === "市") return { time: t, position: "aboveBar", color: C.ink2, shape: "square", text: "震荡" };
+  if (s.scope === "大盘") return { time: t, position: "belowBar", color: C.warn, shape: "circle", text: s.kind === "冰点" ? `冰${s.n}` : s.kind };
+  return { time: t, position: "belowBar", color: C.violet, shape: "arrowUp", text: s.kind };
+}
+
+const cgLine = (s: ChaogeSignal) => `${s.date} ${s.scope}${s.kind}${s.kind === "冰点" ? ` 第${s.n}天` : ""}：${s.note}`;
 
 /** 买点标记的样式：左侧（恐慌 / 共振 / 止跌）在 K 线下方画圆点，右侧确认画向上箭头 */
 function buyMarker(p: BuyPoint): SeriesMarker<Time> {
@@ -66,7 +78,7 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
   const [data, setData] = useState<ChartData | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [on, setOn] = useState<Record<Layer, boolean>>({ 交叉: true, 周线: true, 结构位: true, 形态: true, 计划: true, 买点: true });
+  const [on, setOn] = useState<Record<Layer, boolean>>({ 交叉: true, 周线: true, 结构位: true, 形态: true, 计划: true, 买点: true, 超哥: true });
   const [bp, setBp] = useState<BuyPointsPayload | null>(null);
   const [bpBusy, setBpBusy] = useState(false);
   const [bpErr, setBpErr] = useState<string | null>(null);
@@ -77,7 +89,7 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
     setBpBusy(true); setBpErr(null);
     fetch(`/api/data/buy-points?code=${encodeURIComponent(code)}`)
       .then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j?.error ?? `HTTP ${r.status}`); return j as BuyPointsPayload; })
-      .then(j => { if (j.code === code) { setBp(j); setOn(o => ({ ...o, 买点: true })); } })
+      .then(j => { if (j.code === code) { setBp(j); setOn(o => ({ ...o, 买点: true, 超哥: true })); } })
       .catch((e: Error) => setBpErr(e.message))
       .finally(() => setBpBusy(false));
   };
@@ -236,6 +248,10 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
       const have = new Set(data.bars.map(x => x.date));
       for (const p of bp.points) if (have.has(p.date)) priceMarkers.push(buyMarker(p));
     }
+    if (on.超哥 && bp && bp.code === data.code && bp.chaoge) {
+      const have = new Set(data.bars.map(x => x.date));
+      for (const s of bp.chaoge.signals) if (have.has(s.date)) priceMarkers.push(chaogeMarker(s));
+    }
     priceMarkers.sort((a, b) => (a.time as number) - (b.time as number));
     markerPlugins.push(createSeriesMarkers(candles, priceMarkers));
 
@@ -307,6 +323,7 @@ export function StockChart({ initialCode, initialLevels }: { initialCode?: strin
 
       {bpErr ? <p className="text-danger text-[11px] mb-1">买点：{bpErr}</p> : null}
       {bp && bp.code === code ? <BuyPointSummary bp={bp} /> : null}
+      {bp && bp.code === code && bp.chaoge ? <ChaogeSummary bp={bp} /> : null}
 
       <div ref={host} className="w-full" />
       {data && data.bars.length > 0 ? (
@@ -344,6 +361,35 @@ function BuyPointSummary({ bp }: { bp: BuyPointsPayload }) {
       ) : null}
       <p className="text-ink-3 mt-0.5">
         视频三法（恐慌 / 共振为左侧，放量中阳 + 次日续量为确认）。图上：圆点 = 左侧（"盘"字 = 大盘信号），箭头 = 确认，"?" = 待次日量，"✗" = 量没续上。系统未验证过能赚钱，只做标注；{bp.note}
+      </p>
+    </div>
+  );
+}
+
+/** 超哥其他视频的信号：当前行情状态（单边 / 震荡）、最新一根的信号、历史列表 */
+function ChaogeSummary({ bp }: { bp: BuyPointsPayload }) {
+  const [open, setOpen] = useState(false);
+  const cg = bp.chaoge;
+  const recent = [...cg.signals].reverse().slice(0, 30);
+  const rc = cg.regime === "单边上" ? "text-up" : cg.regime === "单边下" ? "text-down" : "text-warn";
+  return (
+    <div className="text-[11px] mb-1 border border-line-2 rounded-sm px-2 py-1">
+      <div className="flex flex-wrap gap-x-3">
+        <span className="text-ink">超哥信号</span>
+        {cg.regime ? <span className={rc}>行情：{cg.regime}（{cg.regimeNote}）</span> : <span className="text-ink-3">{cg.regimeNote}</span>}
+        {cg.latest.length > 0
+          ? cg.latest.map((s, i) => <span key={i} className={s.side === "卖" ? "text-down" : "text-up"}>{cgLine(s)}</span>)
+          : <span className="text-ink-2">最新一根没有信号</span>}
+        <button type="button" className="text-ink-3 hover:text-ink underline" onClick={() => setOpen(!open)}>{open ? "收起" : `历史 ${cg.signals.length} 个`}</button>
+      </div>
+      {open ? (
+        <ul className="mt-1 num text-ink-2 max-h-48 overflow-auto">
+          {recent.map((s, i) => <li key={i}>{cgLine(s)}</li>)}
+        </ul>
+      ) : null}
+      <p className="text-ink-3 mt-0.5">
+        来自他其他视频：冰N = 全市场暴跌连续第 N 天（他称第 N+1 天买次日胜率 50/70/90%），双杀 = 上证跌 3% 且深成跌 5%，震荡 = 三指数 3 天不创新高/新低，
+        紫箭头 = 旱地拔葱 / 仙人指路 / 上升趋势阴线买点，绿色向下 = 出货警示。胜率是他自报的，系统未验证，只做标注。
       </p>
     </div>
   );

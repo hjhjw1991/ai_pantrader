@@ -124,7 +124,7 @@ export function buildResearchReport(db: Db, slot: ReportSlot): string {
     }
   });
   section(lines, "14:30 盘中选股擂台（pm:screen）", out => runPmScreen(db, out));
-  section(lines, "视频三法买点回看：恐慌 / 共振 / 放量中阳确认（buy:points）", out => runBuyPointsEval(db, out));
+  section(lines, "视频三法买点 + 超哥其他信号回看：恐慌 / 共振 / 确认 / 冰点 / 双杀 / 拔葱 / 指路 / 阴买 / 出货?（buy:points）", out => runBuyPointsEval(db, out));
   section(lines, "选股环节归因（edge:attr）", out => runEdgeAttribution(db, out));
   section(lines, "按 10:40 / 14:30 买卖重算推荐（intraday:entry）", out => runIntradayEntry(db, out));
   return lines.join("\n") + "\n";

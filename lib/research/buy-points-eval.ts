@@ -10,6 +10,11 @@
  *      持有 3 / 10 个交易日，减同日全市场等权基准，扣 0.15% 成本；按交易日聚类算 t。
  *      2025 年以前为训练段、之后为验证段；过线标准与擂台相同（Bonferroni，2 种买法）。
  *
+ *   3. 超哥其他视频的信号（lib/signals/chaoge.ts）：
+ *        冰点 N（连续第 N 天暴跌）当天收盘买，次日上证 / 全市场平均涨跌的胜率 —— 对照他自报的 50 / 70 / 90%；
+ *        双杀逐次列出；个股拔葱 / 指路 / 阴买当天尾盘买、出货? 当天尾盘卖（看之后是否跑输），
+ *        同样减基准、扣成本、训练 / 验证分段，过线按 4 个信号做 Bonferroni。
+ *
  * 口径与擂台一致：复权日线、一字涨停 / 尾盘封板买不进、单笔 |收益| > 100% 当坏数据丢掉。
  */
 import type { Db } from "@/lib/db";
@@ -21,6 +26,7 @@ import type { Bar } from "@/lib/research/edge-attribution";
 import {
   RESONANCE_INDICES, confirmPoints, marketPanic, midYangPct, resonance, stockPanic, stockStall, type DayBar,
 } from "@/lib/signals/buy-points";
+import { doubleKill, iceDays, stockChaoge, type Breadth, type ChaogeKind } from "@/lib/signals/chaoge";
 
 const COST = 0.15;
 const HOLDS = [3, 10] as const;
@@ -39,8 +45,10 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
   const readFrom = `${Number(ARENA_FROM.slice(0, 4)) - 1}${ARENA_FROM.slice(4)}`;
   const indices: Record<string, DayBar[]> = {};
   for (const s of RESONANCE_INDICES) indices[s] = toDay(adjustBars(read.all(s, readFrom) as RawBar[]) as Bar[]);
-  const dt = new Map((db.prepare(`SELECT date, dt FROM sentiment_daily`).all() as Array<{ date: string; dt: number }>)
-    .map(r => [r.date, r.dt]));
+  const sent = db.prepare(`SELECT date, dt, up, down, flat, avg_pct FROM sentiment_daily ORDER BY date`).all() as
+    Array<{ date: string; dt: number; up: number; down: number; flat: number; avg_pct: number | null }>;
+  const dt = new Map(sent.map(r => [r.date, r.dt]));
+  const breadth = new Map<string, Breadth>(sent.map(r => [r.date, { up: r.up, down: r.down, flat: r.flat, avgPct: r.avg_pct }]));
 
   // ── 1. 大盘信号 ──
   const sh = indices["sh000001"];
@@ -67,6 +75,32 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
     }
   }
 
+  // ── 1b. 超哥：冰点 N 的次日胜率、双杀 ──
+  if (sh.length >= 100 && sent.length > 0) {
+    const dates = sent.map(r => r.date);
+    const dIdx = new Map(dates.map((d, i) => [d, i]));
+    const shPos = new Map(sh.map((b, i) => [b.date, i]));
+    const ice = iceDays(dates, breadth);
+    out(`超哥冰点（全市场平均跌 ≥ 2% 且 ≥ 75% 个股下跌）：${dates[0]} 以来 ${ice.length} 天。当天收盘买，次日表现（他自报：N=1 50%+，N=2 70%+，N=3 90%+）`);
+    for (const [label, pick] of [["N=1", (n: number) => n === 1], ["N=2", (n: number) => n === 2], ["N≥3", (n: number) => n >= 3]] as const) {
+      const xs = ice.filter(s => pick(s.n ?? 0));
+      let shWin = 0, shN = 0, shSum = 0, mWin = 0, mN = 0, mSum = 0;
+      for (const s of xs) {
+        const i = shPos.get(s.date);
+        if (i !== undefined && i + 1 < sh.length) { const r = (sh[i + 1].c / sh[i].c - 1) * 100; shN++; shSum += r; if (r > 0) shWin++; }
+        const j = dIdx.get(s.date);
+        const nx = j !== undefined ? sent[j + 1] : undefined;
+        if (nx && nx.avg_pct !== null) { mN++; mSum += nx.avg_pct; if (nx.avg_pct > 0) mWin++; }
+      }
+      const f = (w: number, n: number, sum: number) => (n === 0 ? "—" : `胜率 ${((w / n) * 100).toFixed(0)}%（${w}/${n}），均 ${(sum / n >= 0 ? "+" : "")}${(sum / n).toFixed(2)}%`);
+      out(`  ${label}：${xs.length} 天   次日上证 ${f(shWin, shN, shSum)}   次日全市场平均 ${f(mWin, mN, mSum)}`);
+    }
+    const dk = doubleKill(sh, indices["sz399001"] ?? []);
+    const fwd1 = (i: number, k: number) => (i + k < sh.length ? `${((sh[i + k].c / sh[i].c - 1) * 100).toFixed(2)}%` : "—");
+    out(`超哥双杀（上证跌 ≥ 3% 且深成跌 ≥ 5%）：${dk.length} 次`);
+    for (const s of dk.slice(-8)) { const i = shPos.get(s.date)!; out(`  ${s.date}  之后上证 1 日 ${fwd1(i, 1)}  5 日 ${fwd1(i, 5)}  20 日 ${fwd1(i, 20)}   ${s.note}`); }
+  }
+
   // ── 2. 个股确认买点 ──
   const mLeft = [...marketPanic(sh, dt), ...resonance(indices)].map(p => p.date);
   const codes = (db.prepare(`SELECT DISTINCT code FROM kline_daily`).all() as Array<{ code: string }>).map(r => r.code)
@@ -76,6 +110,8 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
   const benchS = HOLDS.map(() => new Map<string, { s: number; n: number }>());
   type Obs = { day: string; ret: number[] };
   const obsA: Obs[] = [], obsB: Obs[] = [];
+  const CG_KINDS: ChaogeKind[] = ["拔葱", "指路", "阴买", "出货?"];
+  const obsCg = new Map<ChaogeKind, Obs[]>(CG_KINDS.map(k => [k, []]));
 
   for (const code of codes) {
     const raw = read.all(code, readFrom) as RawBar[];
@@ -95,6 +131,12 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
     const left = [...mLeft, ...stockPanic(db_).map(p => p.date), ...stockStall(db_).map(p => p.date)];
     const conf = confirmPoints(db_, left, midYangPct(boardOf(code)), "个股");
     const pos = new Map(bars.map((b, i) => [b.date, i]));
+    for (const s of stockChaoge(db_, boardOf(code))) {
+      if (s.date < ARENA_FROM) continue;
+      const i = pos.get(s.date)!;
+      const r = HOLDS.map(k => holdReturn(code, bars, i - 1, k, "pm", at(i - 1)));
+      if (r.every(x => x !== null)) obsCg.get(s.kind)!.push({ day: bars[i].date, ret: r as number[] });
+    }
     for (const p of conf) {
       if (p.date < ARENA_FROM) continue;
       const i = pos.get(p.date)!;
@@ -109,11 +151,11 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
     }
   }
 
-  const excess = (o: Obs[], hi: number, seg: "train" | "test"): DayObs[] => o
+  const excess = (o: Obs[], hi: number, seg: "train" | "test", cost = COST): DayObs[] => o
     .filter(x => (seg === "train" ? x.day < TEST_FROM : x.day >= TEST_FROM))
     .map(x => {
       const b = benchS[hi].get(x.day);
-      return b && b.n > 0 ? { day: x.day, ret: x.ret[hi] - b.s / b.n - COST } : null;
+      return b && b.n > 0 ? { day: x.day, ret: x.ret[hi] - b.s / b.n - cost } : null;
     })
     .filter((x): x is DayObs => x !== null);
 
@@ -126,6 +168,19 @@ export function runBuyPointsEval(db: Db, out: (s: string) => void): void {
       const te = clusteredStat(excess(o, hi, "test"));
       const pass = te.t !== null && te.t >= tCrit && (tr.mean ?? 0) > 0 ? "  ← 过线" : "";
       out(`    持有 ${String(k).padStart(2)} 日   训练 ${cell(tr)}（${tr.nDays} 天）   验证 ${cell(te)}（${te.nDays} 天）${pass}`);
+    });
+  }
+  const tCg = bonferroniT(CG_KINDS.length);
+  out(`超哥个股信号（当天尾盘买；出货? 看之后是否跑输，跑输显著才算有用；过线 |t| ≥ ${tCg.toFixed(2)}）`);
+  for (const k of CG_KINDS) {
+    const o = obsCg.get(k)!;
+    out(`  ${k}：${o.length} 笔`);
+    HOLDS.forEach((h, hi) => {
+      const sell = k === "出货?";   // 警示信号不扣成本：扣了会把"跑输"凭空做大
+      const tr = clusteredStat(excess(o, hi, "train", sell ? 0 : COST));
+      const te = clusteredStat(excess(o, hi, "test", sell ? 0 : COST));
+      const ok = te.t !== null && (sell ? te.t <= -tCg && (tr.mean ?? 0) < 0 : te.t >= tCg && (tr.mean ?? 0) > 0);
+      out(`    持有 ${String(h).padStart(2)} 日   训练 ${cell(tr)}（${tr.nDays} 天）   验证 ${cell(te)}（${te.nDays} 天）${ok ? (sell ? "  ← 过线（确实跑输）" : "  ← 过线") : ""}`);
     });
   }
   out(`（${((Date.now() - t0) / 1000).toFixed(1)} 秒）`);

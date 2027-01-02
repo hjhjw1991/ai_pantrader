@@ -8,6 +8,7 @@ import { shanghaiTs } from "@/lib/data/clock";
 import {
   computeBuyPoints, RESONANCE_INDICES, type BuyPointResult, type DayBar,
 } from "@/lib/signals/buy-points";
+import { computeChaoge, type Breadth, type ChaogeResult } from "@/lib/signals/chaoge";
 
 /**
  * 看图时现算买点：库里的日线做历史，新浪日线补上"今天这根"（盘中就是此刻的 OHLCV）。
@@ -28,6 +29,8 @@ export interface BuyPointsPayload extends BuyPointResult {
   /** 今天的跌停家数来自盘中快照时给出，便于核对 */
   limitDownToday: number | null;
   note: string;
+  /** 超哥其他视频的信号（冰点 / 双杀 / 单边震荡 / 拔葱 / 指路 / 阴买 / 出货?） */
+  chaoge: ChaogeResult;
 }
 
 const HIST = 200;
@@ -53,11 +56,10 @@ export function appendLive(hist: DayBar[], live: Bar[]): { bars: DayBar[]; appen
   };
 }
 
-function limitDownMap(db: Db): Map<string, number> {
-  const rows = db.prepare(
-    "SELECT date, dt FROM sentiment_daily ORDER BY date DESC LIMIT 400"
-  ).all() as Array<{ date: string; dt: number }>;
-  return new Map(rows.map(r => [r.date, r.dt]));
+function sentimentRows(db: Db) {
+  return db.prepare(
+    "SELECT date, dt, up, down, flat, avg_pct FROM sentiment_daily ORDER BY date DESC LIMIT 400"
+  ).all() as Array<{ date: string; dt: number; up: number; down: number; flat: number; avg_pct: number | null }>;
 }
 
 export async function liveBuyPoints(db: Db, code: string, now = new Date()): Promise<BuyPointsPayload> {
@@ -83,13 +85,16 @@ export async function liveBuyPoints(db: Db, code: string, now = new Date()): Pro
   const indices: Record<string, DayBar[]> = {};
   for (const s of RESONANCE_INDICES) indices[s] = await load(s, s);
 
-  const dt = limitDownMap(db);
+  const rows = sentimentRows(db);
+  const dt = new Map(rows.map(r => [r.date, r.dt]));
+  const breadth = new Map<string, Breadth>(rows.map(r => [r.date, { up: r.up, down: r.down, flat: r.flat, avgPct: r.avg_pct }]));
   let limitDownToday: number | null = null;
   if (!dt.has(today)) {
     const m = intradayMood(db, ts);
     if (m.now !== null && m.now.ts.slice(0, 10) === today) {
       limitDownToday = m.now.limitDown;
       dt.set(today, m.now.limitDown);
+      breadth.set(today, { up: m.now.up, down: m.now.down, flat: m.now.flat, avgPct: m.now.avgPct });
     }
   } else {
     limitDownToday = dt.get(today) ?? null;
@@ -97,9 +102,10 @@ export async function liveBuyPoints(db: Db, code: string, now = new Date()): Pro
 
   const b = boardOf(code);
   const r = computeBuyPoints({ stock, board: b, indices, limitDown: dt });
+  const chaoge = computeChaoge({ stock, board: b, indices, breadth });
   const missing = Object.entries(live).filter(([, v]) => !v).map(([k]) => k);
   return {
-    ...r, code, live, limitDownToday,
+    ...r, code, live, limitDownToday, chaoge,
     note: missing.length === 0 ? "已接上新浪实时日线（盘中 = 此刻）"
       : `这些序列未取到实时，只用库里日线：${missing.join("、")}`,
   };
